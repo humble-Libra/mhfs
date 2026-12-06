@@ -1,7 +1,9 @@
 name: build
 
-# 多平台编译全部在 CI 完成：本地只负责 windows/amd64 的快速自测，
-# 避免 Windows 上连续交叉编译（跨平台标准库重编译）导致的长时间卡住。
+# 流程：check → version → build(12 目标) → publish
+# - 推 main：自动按最新 tag 递增补丁号（v0.1.0、v0.1.1…），构建成功即打 tag 并发布 Release
+# - 推 v* tag：用该 tag 直接发布
+# - PR / 手动：只编译验证，版本为 dev-<sha>，不发布
 
 on:
   push:
@@ -46,27 +48,83 @@ jobs:
       - name: go test
         run: go test ./...
 
+  version:
+    name: version
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ver: ${{ steps.v.outputs.ver }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: resolve version
+        id: v
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          ver=""
+          release="false"
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            # 手动打 tag：直接用
+            ver="$GITHUB_REF_NAME"
+            release="true"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/${DEFAULT_BRANCH}" ]]; then
+            # 主干推送：按最新 tag 递增补丁号
+            latest=$(git tag -l 'v[0-9]*' | sort -V | tail -n1 || true)
+            if [[ -z "$latest" ]]; then
+              ver="v0.1.0"
+            else
+              x="${latest#v}"
+              maj="${x%%.*}"
+              rest="${x#*.}"
+              min="${rest%%.*}"
+              pat="${rest#*.}"
+              pat="${pat%%[!0-9]*}"
+              n=$(( ${pat:-0} + 1 ))
+              ver="v${maj}.${min}.${n}"
+              # 防止并发撞号
+              while git rev-parse -q --verify "refs/tags/${ver}" >/dev/null 2>&1; do
+                n=$((n+1)); ver="v${maj}.${min}.${n}"
+              done
+            fi
+            release="true"
+          else
+            ver="dev-${GITHUB_SHA::7}"
+          fi
+
+          echo "ver=${ver}" >> "$GITHUB_OUTPUT"
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
+          echo "version=${ver}  publish=${release}  (latest tag: $(git tag -l 'v*' | sort -V | tail -n1 || echo none))"
+
   build:
     name: build ${{ matrix.label }}
-    needs: check
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { goos: windows, goarch: amd64,  goarm: "",  label: windows-amd64,  ext: .exe }
-          - { goos: windows, goarch: "386",  goarm: "",  label: windows-386,    ext: .exe }
-          - { goos: windows, goarch: arm64,  goarm: "",  label: windows-arm64,  ext: .exe }
-          - { goos: linux,   goarch: amd64,  goarm: "",  label: linux-amd64,    ext: "" }
-          - { goos: linux,   goarch: "386",  goarm: "",  label: linux-386,      ext: "" }
-          - { goos: linux,   goarch: arm,    goarm: "7", label: linux-armv7,    ext: "" }
-          - { goos: linux,   goarch: arm64,  goarm: "",  label: linux-arm64,    ext: "" }
-          - { goos: linux,   goarch: loong64, goarm: "", label: linux-loong64,  ext: "" }
-          - { goos: darwin,  goarch: amd64,  goarm: "",  label: darwin-amd64,   ext: "" }
-          - { goos: darwin,  goarch: arm64,  goarm: "",  label: darwin-arm64,   ext: "" }
-          - { goos: freebsd, goarch: amd64,  goarm: "",  label: freebsd-amd64,  ext: "" }
-          - { goos: freebsd, goarch: arm64,  goarm: "",  label: freebsd-arm64,  ext: "" }
+          - { goos: windows, goarch: amd64,   goarm: "",  label: windows-amd64,  ext: .exe }
+          - { goos: windows, goarch: "386",   goarm: "",  label: windows-386,    ext: .exe }
+          - { goos: windows, goarch: arm64,   goarm: "",  label: windows-arm64,  ext: .exe }
+          - { goos: linux,   goarch: amd64,   goarm: "",  label: linux-amd64,    ext: "" }
+          - { goos: linux,   goarch: "386",   goarm: "",  label: linux-386,      ext: "" }
+          - { goos: linux,   goarch: arm,     goarm: "7", label: linux-armv7,    ext: "" }
+          - { goos: linux,   goarch: arm64,   goarm: "",  label: linux-arm64,    ext: "" }
+          - { goos: linux,   goarch: loong64, goarm: "",  label: linux-loong64,  ext: "" }
+          - { goos: darwin,  goarch: amd64,   goarm: "",  label: darwin-amd64,   ext: "" }
+          - { goos: darwin,  goarch: arm64,   goarm: "",  label: darwin-arm64,   ext: "" }
+          - { goos: freebsd, goarch: amd64,   goarm: "",  label: freebsd-amd64,  ext: "" }
+          - { goos: freebsd, goarch: arm64,   goarm: "",  label: freebsd-arm64,  ext: "" }
     steps:
       - uses: actions/checkout@v4
 
@@ -75,23 +133,13 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
-      - name: resolve version
-        id: v
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "ver=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          else
-            echo "ver=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: build
         shell: bash
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm }}
-          VER: ${{ steps.v.outputs.ver }}
+          VER: ${{ needs.version.outputs.ver }}
         run: |
           set -euo pipefail
           mkdir -p out
@@ -115,12 +163,12 @@ jobs:
           name: ${{ matrix.label }}
           path: out/*
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
 
-  release:
-    name: release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+  publish:
+    name: publish ${{ needs.version.outputs.ver }}
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -138,8 +186,11 @@ jobs:
           ls -lh
           cat SHA256SUMS.txt
 
+      # 主干推送时由该步骤顺带创建 tag；tag 已存在则直接复用
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.version.outputs.ver }}
+          target_commitish: ${{ github.sha }}
           files: dist/*
           generate_release_notes: true
           fail_on_unmatched_files: true

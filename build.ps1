@@ -27,7 +27,7 @@ if ($Ci) {
         gh workflow run build.yml --ref main
         gh run list --workflow build.yml --limit 3
     } finally { Pop-Location }
-    Write-Host "已触发 CI，产物在 Actions 页面的 Artifacts 中下载；打 tag 会自动发布 Release。"
+    Write-Host "已触发 CI，产物在 Actions 的 Artifacts 中下载；推到 main 成功后会自动打 tag 并发 Release。"
     exit 0
 }
 
