@@ -119,6 +119,15 @@ func iconFor(name string, dir bool) string {
 	return "asset/icons/unknown.svg"
 }
 
+// isImageName 判断是否可内联预览的图片
+func isImageName(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico":
+		return true
+	}
+	return false
+}
+
 func (s *Server) isHidden(name string) bool {
 	lower := strings.ToLower(name)
 	for _, h := range s.cfg.Hidden {
@@ -205,6 +214,10 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(rest, "downloaddir/"):
 		s.apiDownloadDir(w, r, strings.TrimPrefix(rest, "downloaddir/"))
 	case rest == "preview":
+		if !s.cfg.ImagePreview {
+			jsonErr(w, http.StatusForbidden, "preview disabled")
+			return
+		}
 		s.apiDownload(w, r, formVal(r, "filepath"))
 	default:
 		http.NotFound(w, r)
@@ -463,6 +476,10 @@ func (s *Server) apiRename(w http.ResponseWriter, r *http.Request) {
 // DELETE /mini-file/rmfiles  参数 filepath
 func (s *Server) apiRemove(w http.ResponseWriter, r *http.Request) {
 	r.ParseMultipartForm(4 << 20)
+	if s.cfg.FileRemove == 0 {
+		jsonErr(w, http.StatusForbidden, "remove disabled")
+		return
+	}
 	urlPath := normalizeURLPath(formVal(r, "filepath"))
 	osPath, ok := s.resolve(urlPath)
 	// 关键修复：空路径/根目录一律拒绝，避免把共享根删掉
@@ -677,12 +694,21 @@ func (s *Server) apiDownload(w http.ResponseWriter, r *http.Request, urlPath str
 	}
 	defer f.Close()
 	s.opsLog(r, currentUser(r), "download", urlPath)
-	w.Header().Set("Content-Disposition", "inline; filename=\""+st.Name()+"\"")
+	// image.preview=false 时图片不再内联打开，改为直接下载
+	disp := "inline"
+	if !s.cfg.ImagePreview && isImageName(st.Name()) {
+		disp = "attachment"
+	}
+	w.Header().Set("Content-Disposition", disp+"; filename=\""+st.Name()+"\"")
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
 // GET /mini-file/downloaddir/<path>.zip  目录打包下载
 func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath string) {
+	if !strings.EqualFold(s.cfg.FolderDownload, "enable") {
+		jsonErr(w, http.StatusForbidden, "folder download disabled")
+		return
+	}
 	urlPath = strings.TrimSuffix(normalizeURLPath(urlPath), ".zip")
 	if s.hasHiddenSegment(urlPath) {
 		http.NotFound(w, r)

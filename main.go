@@ -394,6 +394,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.tpl.ExecuteTemplate(w, "index.html", map[string]interface{}{
 		"Title":   s.cfg.HTMLTitle,
+		"Notice":  s.cfg.HTMLNotice,
 		"Version": version,
 	})
 }

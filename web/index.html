@@ -38,7 +38,9 @@
 
 <body>
     <div class="container" id="maincontainer" style="background-color: #fafafa;padding-top: 20px;padding-bottom: 20px;">
-        
+        {{if .Notice}}
+        <div class="alert alert-info" id="serverNotice" role="alert">{{.Notice}}</div>
+        {{end}}
 
 <div class="row">
 	<div class="col-lg-11 col-md-11 col-sm-10 col-xs-9"> 

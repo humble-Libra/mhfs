@@ -43,6 +43,7 @@ func defaultConfig() *Config {
 		Port:           80,
 		RootPaths:      []string{"."},
 		FolderDownload: "enable",
+		ImagePreview:   true,
 		SessionTimeout: 30,
 		FileRemove:     1,
 		MaxUpload:      2048,
@@ -108,7 +109,9 @@ func loadConfig(path string, cfg *Config) error {
 		// expose.ini 是全局开关，写在哪个位置都认（常见做法是直接追加到文件末尾，
 		// 若按段解析会被当成账户键而静默失效）
 		if key == "expose.ini" {
-			cfg.ExposeINI = strings.EqualFold(val, "true") || val == "1"
+			if b, err := parseSwitch(val); err == nil {
+				cfg.ExposeINI = b
+			}
 			continue
 		}
 
@@ -131,10 +134,17 @@ func loadConfig(path string, cfg *Config) error {
 			case "html.notice":
 				cfg.HTMLNotice = val
 			case "image.preview":
-				cfg.ImagePreview = strings.EqualFold(val, "true")
+				// 兼容 true/1/on/enable，写错时保持默认，不静默变成 false
+				if b, err := parseSwitch(val); err == nil {
+					cfg.ImagePreview = b
+				}
 			case "folder.download":
-				if val != "" {
-					cfg.FolderDownload = val
+				if b, err := parseSwitch(val); err == nil {
+					if b {
+						cfg.FolderDownload = "enable"
+					} else {
+						cfg.FolderDownload = "disable"
+					}
 				}
 			case "ssl.cert":
 				cfg.SSLCert = val
@@ -143,7 +153,14 @@ func loadConfig(path string, cfg *Config) error {
 			case "session.timeout":
 				fmt.Sscanf(val, "%d", &cfg.SessionTimeout)
 			case "file.remove":
-				fmt.Sscanf(val, "%d", &cfg.FileRemove)
+				// 兼容 1/0 与 true/false
+				if b, err := parseSwitch(val); err == nil {
+					if b {
+						cfg.FileRemove = 1
+					} else {
+						cfg.FileRemove = 0
+					}
+				}
 			case "max.upload":
 				fmt.Sscanf(val, "%d", &cfg.MaxUpload)
 			case "hidden":

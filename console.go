@@ -101,14 +101,12 @@ func runConsole(s *Server, stop func()) {
 				fmt.Println("  用法: port 8080")
 				continue
 			}
-			var p int
-			fmt.Sscanf(f[1], "%d", &p)
-			if p <= 0 || p > 65535 {
-				fmt.Println("  端口不合法")
+			if _, err := s.cfg.confSet("port", f[1]); err != nil {
+				fmt.Printf("  ✗ 端口不合法: %v\n", err)
 				continue
 			}
-			s.cfg.Port = p
-			fmt.Printf("  端口已改为 %d，执行 restart 生效\n", p)
+			c.applySideEffects("port")
+			fmt.Printf("  端口已改为 %d，执行 restart 生效\n", s.cfg.Port)
 		case "restart":
 			if err := s.restart(); err != nil {
 				fmt.Printf("  重启失败: %v\n", err)
@@ -127,18 +125,34 @@ func runConsole(s *Server, stop func()) {
 
 func (c *console) help() {
 	fmt.Print(`
+  ── 命令 ──
   users                 列出所有账户及权限
   adduser               新增用户（交互输入名字/密码/权限）
-  passwd [用户名]       修改密码；不带参数时改当前指定用户的密码
+  passwd [用户名]       修改密码；不带参数时先列账户再询问
   deluser <用户名>      删除用户
   anon                  设置匿名访问：免密全权 / 只读 / 禁止
-  show                  查看当前完整配置
+  show                  查看当前完整配置（全局项 + 账户）
+  set                   不带参数时列出所有配置项及当前值
   set <键> <值>         修改配置项，如 set html.title 我的网盘
+  save                  把当前配置写回 ini 文件
   port <端口>           修改监听端口（restart 生效）
   restart               重启 HTTP 监听
-  save                  把当前配置写回 ini 文件
   quit                  停止服务并退出
+
+  ── 配置项 ──
 `)
+	for _, spec := range confKeySpecs {
+		tail := spec.Usage
+		if spec.Restart {
+			tail += "（需 restart）"
+		}
+		fmt.Printf("  %s%s\n", padRight(spec.Key, 16), tail)
+	}
+	fmt.Print(`
+  ── 权限位 ──
+  r=只读  w=可写  d=可删除，可组合 rw / rwd；none=无权限
+`)
+
 }
 
 func (c *console) cmdUsers() {
@@ -339,70 +353,66 @@ func contains(a []string, v string) bool {
 func (c *console) cmdShow() {
 	cfg := c.s.cfg
 	fmt.Println("  ---- 全局 ----")
-	fmt.Printf("  监听端口    : %d\n", cfg.Port)
-	fmt.Printf("  共享目录    : %s\n", strings.Join(cfg.RootPaths, " | "))
-	fmt.Printf("  页面标题    : %s\n", cfg.HTMLTitle)
-	fmt.Printf("  上传上限    : %d MB\n", cfg.MaxUpload)
-	fmt.Printf("  隐藏规则    : %s\n", strings.Join(cfg.Hidden, "|"))
-	fmt.Printf("  会话超时    : %d 分钟\n", cfg.SessionTimeout)
-	fmt.Printf("  配置文件    : %s\n", cfg.confPath())
+	cfg.mu.RLock()
+	for _, spec := range confKeySpecs {
+		v := spec.get(cfg)
+		if v == "" {
+			v = "（未设置）"
+		}
+		fmt.Printf("  %s: %s\n", padRight(spec.Label, 16), v)
+	}
+	fmt.Printf("  %s: %s\n", padRight("配置文件", 16), cfg.confPath())
+	cfg.mu.RUnlock()
 	fmt.Println("  ---- 账户 ----")
 	c.cmdUsers()
 }
 
 func (c *console) cmdSet(f []string) {
+	cfg := c.s.cfg
 	if len(f) < 2 {
-		fmt.Println("  用法: set <键> <值>")
-		fmt.Println("  可改: path | html.title | html.notice | max.upload | hidden | session.timeout | log")
+		fmt.Println("  当前配置（set <键> <值> 修改）:")
+		cfg.mu.RLock()
+		for _, spec := range confKeySpecs {
+			v := spec.get(cfg)
+			if v == "" {
+				v = "（未设置）"
+			}
+			fmt.Printf("  %s%s\n", padRight(spec.Key, 16), v)
+		}
+		cfg.mu.RUnlock()
+		fmt.Println("  说明见 help")
 		return
 	}
+
 	key := strings.ToLower(f[1])
 	val := strings.Join(f[2:], " ")
-	cfg := c.s.cfg
-	switch key {
-	case "path":
-		if val == "" {
-			fmt.Println("  值不能为空")
-			return
-		}
-		paths := splitPaths(val)
-		for _, p := range paths {
-			if st, err := os.Stat(p); err != nil || !st.IsDir() {
-				fmt.Printf("  目录不存在: %s\n", p)
-				return
-			}
-		}
-		cfg.RootPaths = paths
-		c.s.Roots = paths
-	case "html.title":
-		cfg.HTMLTitle = val
-	case "html.notice":
-		cfg.HTMLNotice = val
-	case "max.upload":
-		var n int
-		fmt.Sscanf(val, "%d", &n)
-		if n < 0 {
-			fmt.Println("  不能为负")
-			return
-		}
-		cfg.MaxUpload = n
-	case "hidden":
-		cfg.Hidden = splitList(val)
-	case "session.timeout":
-		var n int
-		fmt.Sscanf(val, "%d", &n)
-		if n <= 0 {
-			n = 30
-		}
-		cfg.SessionTimeout = n
-	case "log":
-		cfg.LogDir = val
-	default:
-		fmt.Printf("  不支持的键: %s\n", key)
+	if findConfKey(key) == nil {
+		fmt.Printf("  不支持的配置项: %s（set 不带参数可列出全部，help 有说明）\n", key)
 		return
 	}
-	fmt.Printf("  ✓ %s = %s（部分项需 restart 生效）\n", key, val)
+	// 允许 `set html.notice` 这种想清空的写法
+	restart, err := cfg.confSet(key, val)
+	if err != nil {
+		fmt.Printf("  ✗ %s: %v\n", key, err)
+		return
+	}
+	c.applySideEffects(key)
+	if restart {
+		fmt.Printf("  ✓ %s = %s（需 restart 生效）\n", key, val)
+	} else {
+		fmt.Printf("  ✓ %s = %s\n", key, val)
+	}
 	c.cmdSave()
+}
+
+// applySideEffects 把只存在 Config 里的值同步到运行时状态
+func (c *console) applySideEffects(key string) {
+	switch key {
+	case "path":
+		c.s.Roots = c.s.cfg.RootPaths
+	case "expose.ini":
+		c.s.allowINI = c.s.cfg.ExposeINI
+	}
 }
 
 func (c *console) cmdSave() {
@@ -427,32 +437,22 @@ func (cfg *Config) confPath() string {
 }
 
 // Save 把当前配置完整写回 ini（覆盖写，带注释）
+// 全局项从 confKeySpecs 统一生成，避免"控制台能改、保存时被丢掉"
 func (cfg *Config) Save(path string) error {
 	cfg.mu.RLock()
 	defer cfg.mu.RUnlock()
 
 	var b strings.Builder
 	b.WriteString("# mini-file 配置文件（由管理控制台生成，可手工编辑）\n")
-	b.WriteString("# 权限说明: r=读 w=写 d=删除，可组合为 rw / rwd；rule.default 为默认权限\n\n")
-	fmt.Fprintf(&b, "port=%d\n", cfg.Port)
-	fmt.Fprintf(&b, "path=%s\n", strings.Join(cfg.RootPaths, "|"))
-	if cfg.LogDir != "" {
-		fmt.Fprintf(&b, "log=%s\n", cfg.LogDir)
-	}
-	fmt.Fprintf(&b, "html.title=%s\n", cfg.HTMLTitle)
-	if cfg.HTMLNotice != "" {
-		fmt.Fprintf(&b, "html.notice=%s\n", cfg.HTMLNotice)
-	}
-	if len(cfg.Hidden) > 0 {
-		fmt.Fprintf(&b, "hidden=%s\n", strings.Join(cfg.Hidden, "|"))
-	}
-	fmt.Fprintf(&b, "max.upload=%d\n", cfg.MaxUpload)
-	fmt.Fprintf(&b, "session.timeout=%d\n", cfg.SessionTimeout)
-	if cfg.SSLCert != "" {
-		fmt.Fprintf(&b, "ssl.cert=%s\n", cfg.SSLCert)
-	}
-	if cfg.SSLKey != "" {
-		fmt.Fprintf(&b, "ssl.key=%s\n", cfg.SSLKey)
+	b.WriteString("# 权限说明: r=读 w=写 d=删除，可组合为 rw / rwd；rule.default 为默认权限\n")
+	b.WriteString("# 全部配置项可用控制台 show / set 查看修改，help 有逐项说明\n\n")
+	for _, spec := range confKeySpecs {
+		v := spec.get(cfg)
+		// 文本/列表为空时不写，保持 ini 干净；布尔与数值一定写，避免默认值漂移
+		if v == "" && (spec.Kind == kText || spec.Kind == kList) {
+			continue
+		}
+		fmt.Fprintf(&b, "%s=%s\n", spec.Key, v)
 	}
 	for _, name := range cfg.Order {
 		a := cfg.Accounts[name]

@@ -13,6 +13,7 @@
 mini-file/
 ├─ main.go              启动、参数、路由、IP 白名单、banner、ops.log
 ├─ console.go           交互式管理控制台（改密码/建用户/改配置/热重启）
+├─ confkeys.go          配置项登记表：help/show/set/save 共用一份定义
 ├─ config.go            ini 解析与保存
 ├─ protect.go           内置保护名单（配置文件/密钥/凭据永不对外暴露）
 ├─ account.go           权限位（R/W/D）、路径解析、规则匹配
@@ -92,10 +93,36 @@ adduser           新增用户
 passwd [用户]     改密码（留空=免密）
 deluser <用户>    删除用户
 anon              匿名策略：1 全权 / 2 只读 / 3 禁止
-show / set        查看 / 修改配置
-port / restart    改端口 / 热重启
+show              查看当前完整配置
+set               列出全部配置项及当前值
+set <键> <值>     修改配置项，如 set html.title 我的网盘
 save / quit       写回 ini / 停止服务
+port / restart    改端口 / 热重启
 ```
+
+### 配置项
+
+`help` 里的清单、`show` 的输出、`set` 的校验、`save` 的落盘，全部由 `confkeys.go` 里的同一张
+`confKeySpecs` 表生成——不会出现「ini 里能写、控制台不认」或「控制台能改、保存时被丢掉」。
+
+| 键 | 说明 | 取值 |
+|---|---|---|
+| `port` | 监听端口 | 1-65535，需 restart |
+| `path` | 共享目录 | 多个用 `\|` 分隔 |
+| `allow` | IP 白名单 | 留空不限；支持 `192.168.1.0/24`、单 IP，需 restart |
+| `log` | 操作日志目录 | 留空不记；改动需重启程序 |
+| `html.title` | 页面标题 | 浏览器标签与页头 |
+| `html.notice` | 页面公告 | 页面顶部提示条，留空不显示 |
+| `image.preview` | 图片预览 | `false`=图片改为直接下载、预览接口 403 |
+| `folder.download` | 目录打包下载 | `disable` 关闭目录 zip |
+| `file.remove` | 允许网页删除 | `false` 时删除接口 403 |
+| `max.upload` | 单次上传上限 | MB，`0`=不限制 |
+| `session.timeout` | 会话超时 | 分钟 |
+| `hidden` | 隐藏规则 | 名称通配符，`\|` 分隔 |
+| `expose.ini` | 共享 .ini 文件 | `true` 放开（配置本体仍屏蔽） |
+| `ssl.cert` / `ssl.key` | HTTPS | 两者同时给出才启用，需 restart |
+
+布尔项接受 `true/false`、`1/0`、`on/off`、`enable/disable`，ini 与 `set` 命令一致。
 
 配置自动写回当前目录的 `mini-file.ini`（也兼容读取旧的 `chfs.ini`）。
 `-port`、`-path` 显式给出时优先于配置文件。
