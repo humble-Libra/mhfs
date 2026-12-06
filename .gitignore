@@ -1,0 +1,32 @@
+# ---- 构建产物 ----
+/dist/*.exe
+/mini-file.exe
+*.exe
+*.dll
+*.syso
+
+# ---- 运行时产物 ----
+*.log
+*.ini
+!mini-file.example.ini
+
+# ---- 逆向数据（体积大，且来自上游二进制 dump，不入库）----
+/reverse/dump_*.txt
+/reverse/dump_summary.json
+
+# ---- 测试夹具与日志 ----
+/audit/root/
+/audit/log/
+
+# ---- Agent 中间产物 ----
+/agent/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+*.swp
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+desktop.ini

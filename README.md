@@ -1,0 +1,101 @@
+# Mini File
+
+> **二次开发声明**：本项目是 chfs 3.1 的个人二次开发与学习实践，非官方项目，仅供个人学习与内网自用。详见 [NOTICE.md](NOTICE.md)。
+
+一个单文件、零依赖的 HTTP 文件共享服务器：把目录变成网页，支持上传、下载、在线文本、打包下载、账户权限与 WebDAV 入口。
+纯 Go 标准库实现，Windows 单 exe 运行。
+
+## 目录
+
+```
+mini-file/
+├─ main.go              启动、参数、路由、IP 白名单、banner、ops.log
+├─ console.go           交互式管理控制台（改密码/建用户/改配置/热重启）
+├─ config.go            ini 解析与保存
+├─ account.go           权限位（R/W/D）、路径解析、规则匹配
+├─ auth.go              JWT（HS256）签发与校验
+├─ api.go               全部 /mini-file/* 接口
+├─ asset/               前端资源（含自绘 logo）
+├─ web/index.html       页面模板
+├─ build.ps1            编译脚本
+├─ dist/                产物：mini-file.exe + mini-file.ini
+├─ docs/                逆向分析、重建、安全审计报告与截图
+├─ reverse/             逆向数据 dump 与解析/探测脚本
+└─ audit/               安全测试脚本、三套账户配置、测试根目录
+```
+
+## 编译
+
+```powershell
+pwsh -File .\build.ps1
+```
+
+产物：`dist\mini-file.exe`（go1.18.1，`-trimpath -ldflags "-s -w"`，CGO 关闭）。
+
+## 运行
+
+```powershell
+.\dist\mini-file.exe -path "D:\share" -port 8080
+.\dist\mini-file.exe -file .\mini-file.ini
+```
+
+启动后自动进入管理控制台（无终端时自动跳过），服务同时在后台运行。
+
+## 接口
+
+统一前缀 `/mini-file/`：
+
+| 接口 | 说明 |
+|---|---|
+| GET `/` | 首页 |
+| GET `/asset/*` | 内嵌静态资源 |
+| GET `/mini-file/files?filepath=` | 目录列表 JSON |
+| GET `/mini-file/exist?file=` | 存在性 |
+| GET `/mini-file/search?str=` | 递归搜索 |
+| GET `/mini-file/shared/<path>` | 文件下载（Range） |
+| GET `/mini-file/downloaddir/<path>.zip` | 目录打包 |
+| POST `/mini-file/upload`、`/upload2` | 单文件 / 多文件上传 |
+| POST `/mini-file/newdir`、`/rename` | 建目录 / 改名 |
+| DELETE `/mini-file/rmfiles` | 删除 |
+| POST `/mini-file/newtext`、`/updatetext` | 在线文本 |
+| POST/DELETE `/mini-file/session` | 登录 / 注销（JWT） |
+
+## 管理控制台
+
+启动即在终端进入 `mini-file>`，服务不中断：
+
+```
+users             列出账户
+adduser           新增用户
+passwd [用户]     改密码（留空=免密）
+deluser <用户>    删除用户
+anon              匿名策略：1 全权 / 2 只读 / 3 禁止
+show / set        查看 / 修改配置
+port / restart    改端口 / 热重启
+save / quit       写回 ini / 停止服务
+```
+
+配置自动写回当前目录的 `mini-file.ini`（也兼容读取旧的 `chfs.ini`）。
+`-port`、`-path` 显式给出时优先于配置文件。
+
+## 权限模型
+
+- `r` 只读、`w` 读写、`d` 读写删，可组合 `rw` / `rwd`。
+- `rule.default` 为默认权限，`rule.none/r/w/d` 可按路径覆盖，最长前缀优先。
+- 无 `[guest]` 段 = 匿名全权；`[guest] rule.default=none` = 禁止匿名。
+
+## 安全特性
+
+路径逐段校验 + `EvalSymlinks` 真实路径比对（防穿越与 junction 逃逸）、删除接口空路径拦截、
+隐藏规则（`hidden`，逐段匹配）、JWT 绑定会话超时、登录失败限速、上传大小上限、
+日志注入净化、方法白名单、统一安全响应头、请求头/空闲超时。
+
+## 明暗主题
+
+页面默认暗黑，右上角 ☀️/🌙 切换，选择存 `localStorage`；暗色规则限定在 `html[data-theme="dark"]`，
+亮色即 Bootstrap 原貌。
+
+## 开源前必读
+
+`asset/js/mini-file.min.js`、`asset/css/mini-file.min.css` 与部分图标仍是从原 chfs 程序提取的资源，
+仅改了文件名，版权不属于本项目。正式开源前请重写这两个文件与图标，或整体按 LGPLv3 发布并保留原版权声明。

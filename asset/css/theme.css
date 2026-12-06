@@ -1,0 +1,207 @@
+/* chfs 明暗主题：默认暗色，data-theme="light" 切回亮色 */
+:root {
+    --bg: #16181c;
+    --panel: #1e2127;
+    --panel-2: #23272f;
+    --border: #2f343d;
+    --text: #e4e6eb;
+    --text-dim: #a2a8b3;
+    --link: #6cb6ff;
+    --hover: #2a3038;
+    --accent: #2d7ff9;
+}
+
+html[data-theme="dark"] {
+    color-scheme: dark;
+}
+
+html[data-theme="light"] {
+    color-scheme: light;
+}
+
+html[data-theme="dark"] body {
+    background-color: var(--bg) !important;
+    color: var(--text) !important;
+}
+
+html[data-theme="dark"] #maincontainer {
+    background-color: var(--panel) !important;
+    border-radius: 6px;
+}
+
+html[data-theme="dark"] a,
+html[data-theme="dark"] a:hover,
+html[data-theme="dark"] a:focus {
+    color: var(--link);
+}
+
+html[data-theme="dark"] .breadcrumb {
+    background-color: var(--panel-2) !important;
+    border: 1px solid var(--border);
+}
+
+html[data-theme="dark"] .breadcrumb > li + li:before {
+    color: var(--text-dim);
+}
+
+html[data-theme="dark"] .breadcrumb > .active {
+    color: var(--text-dim);
+}
+
+html[data-theme="dark"] .table > thead > tr > th,
+html[data-theme="dark"] .table > tbody > tr > td,
+html[data-theme="dark"] .table > tbody > tr > th {
+    border-top-color: var(--border);
+    color: var(--text);
+}
+
+html[data-theme="dark"] .table > thead > tr > th {
+    border-bottom-color: var(--border);
+    color: var(--text-dim);
+}
+
+html[data-theme="dark"] .table-hover > tbody > tr:hover,
+html[data-theme="dark"] .table-hover > tbody > tr:hover > td {
+    background-color: var(--hover) !important;
+}
+
+html[data-theme="dark"] .btn,
+html[data-theme="dark"] .btn-default {
+    background-image: none !important;
+    text-shadow: none;
+}
+
+html[data-theme="dark"] .btn-default {
+    background-color: var(--panel-2);
+    border-color: var(--border);
+    color: var(--text);
+}
+
+html[data-theme="dark"] .btn-default:hover,
+html[data-theme="dark"] .btn-default:focus,
+html[data-theme="dark"] .btn-default:active,
+html[data-theme="dark"] .btn-default.active,
+html[data-theme="dark"] .open > .dropdown-toggle.btn-default {
+    background-color: var(--hover);
+    border-color: #3b424d;
+    color: #fff;
+}
+
+html[data-theme="dark"] .btn-primary {
+    background-color: var(--accent);
+    border-color: var(--accent);
+}
+
+html[data-theme="dark"] .form-control {
+    background-color: #14161a;
+    border-color: var(--border);
+    color: var(--text);
+}
+
+html[data-theme="dark"] .form-control:focus {
+    background-color: #14161a;
+    border-color: var(--accent);
+    color: var(--text);
+    box-shadow: none;
+}
+
+html[data-theme="dark"] .form-control::-webkit-input-placeholder {
+    color: #6b7280;
+}
+
+html[data-theme="dark"] .input-group-addon {
+    background-color: var(--panel-2);
+    border-color: var(--border);
+    color: var(--text-dim);
+}
+
+html[data-theme="dark"] .dropdown-menu {
+    background-color: var(--panel-2);
+    border-color: var(--border);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .5);
+}
+
+html[data-theme="dark"] .dropdown-menu > li > a {
+    color: var(--text);
+}
+
+html[data-theme="dark"] .dropdown-menu > li > a:hover,
+html[data-theme="dark"] .dropdown-menu > li > a:focus {
+    background-color: var(--hover);
+    color: #fff;
+}
+
+html[data-theme="dark"] .dropdown-menu .divider {
+    background-color: var(--border);
+}
+
+html[data-theme="dark"] .modal-content {
+    background-color: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+}
+
+html[data-theme="dark"] .modal-header,
+html[data-theme="dark"] .modal-footer {
+    border-color: var(--border);
+}
+
+html[data-theme="dark"] .close {
+    color: var(--text-dim);
+    text-shadow: none;
+    opacity: .8;
+}
+
+html[data-theme="dark"] .close:hover {
+    color: #fff;
+}
+
+html[data-theme="dark"] .footer {
+    border-top: 1px solid var(--border);
+    color: var(--text-dim);
+}
+
+html[data-theme="dark"] .footer a {
+    color: var(--text-dim);
+}
+
+html[data-theme="dark"] .well,
+html[data-theme="dark"] .panel {
+    background-color: var(--panel-2);
+    border-color: var(--border);
+}
+
+html[data-theme="dark"] pre,
+html[data-theme="dark"] code {
+    background-color: #121418;
+    border-color: var(--border);
+    color: #d7dbe0;
+}
+
+html[data-theme="dark"] .text-muted {
+    color: var(--text-dim) !important;
+}
+
+html[data-theme="dark"] .fileitemTr {
+    color: var(--text);
+}
+
+html[data-theme="dark"] .mybc {
+    color: var(--text);
+}
+
+html[data-theme="dark"] .jconfirm .jconfirm-box {
+    background-color: var(--panel) !important;
+    color: var(--text) !important;
+}
+
+html[data-theme="dark"] .jconfirm .jconfirm-box .jconfirm-title,
+html[data-theme="dark"] .jconfirm .jconfirm-box .jconfirm-content {
+    color: var(--text) !important;
+}
+
+/* 主题切换按钮 */
+#themeBtn {
+    margin-left: 6px;
+    min-width: 34px;
+}
