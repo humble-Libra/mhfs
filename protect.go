@@ -1,0 +1,114 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// 内置保护名单：命中即不对外暴露，也不允许通过接口写入、改名、删除。
+// 这些名称要么存着本机凭据，要么存着本服务自身的口令。
+// 与 ini 的 hidden 不同，这一层不可配置关闭，避免"默认共享当前目录"时把密码送出去。
+var protectedPatterns = []string{
+	// 版本库与凭据目录（.git/config 里就有远端 token）
+	".git", ".hg", ".svn", ".ssh", ".aws", ".gnupg", ".docker", ".kube",
+	// 环境变量与凭据文件
+	".env", ".env.*", ".netrc", ".npmrc", ".pgpass", ".htpasswd", ".my.cnf", ".git-credentials",
+	"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.ppk",
+	// 私钥与证书
+	"*.pem", "*.key", "*.pfx", "*.p12", "*.jks", "*.keystore", "*.kdbx", "*.ovpn",
+	// 本服务自身的配置（口令明文存放）与运行日志
+	"mhfs.ini", "mini-file.ini", "chfs.ini", "ops.log",
+}
+
+func matchAnyPattern(patterns []string, lower string) bool {
+	for _, p := range patterns {
+		if ok, _ := filepath.Match(p, lower); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// isProtectedName 仅按文件名判断是否属于内置保护
+func (s *Server) isProtectedName(name string) bool {
+	lower := strings.ToLower(strings.TrimRight(name, " "))
+	if matchAnyPattern(protectedPatterns, lower) {
+		return true
+	}
+	// .ini 默认整体屏蔽：共享目录里随手放的 ini 同样可能带口令。
+	// 确实要共享第三方 ini 时，在配置里写 expose.ini = true。
+	if !s.allowINI && strings.HasSuffix(lower, ".ini") {
+		return true
+	}
+	return false
+}
+
+// isDeniedName 内置保护 + ini 里的 hidden 规则
+func (s *Server) isDeniedName(name string) bool {
+	return s.isProtectedName(name) || s.isHidden(name)
+}
+
+// isProtectedFile 按文件身份判断，不依赖文件名：能识别自定义配置名、
+// 硬链接与 Windows 8.3 短名（mhfs~1.ini 这类绕不过去）
+func (s *Server) isProtectedFile(fi os.FileInfo) bool {
+	if fi == nil {
+		return false
+	}
+	if s.confInfo != nil && os.SameFile(fi, s.confInfo) {
+		return true
+	}
+	if s.logInfo != nil && os.SameFile(fi, s.logInfo) {
+		return true
+	}
+	return false
+}
+
+// isProtectedEntry 名称或文件身份任一命中保护
+func (s *Server) isProtectedEntry(name string, fi os.FileInfo) bool {
+	return s.isDeniedName(name) || s.isProtectedFile(fi)
+}
+
+// relToRoot 返回 osPath 相对其所属共享根目录的路径
+func (s *Server) relToRoot(osPath string) (string, bool) {
+	clean := filepath.Clean(osPath)
+	lower := strings.ToLower(clean)
+	for _, r := range s.Roots {
+		rc := filepath.Clean(r)
+		if strings.EqualFold(clean, rc) {
+			return "", true
+		}
+		if strings.HasPrefix(lower, strings.ToLower(rc)+string(os.PathSeparator)) {
+			if rel, err := filepath.Rel(rc, clean); err == nil {
+				return rel, true
+			}
+		}
+	}
+	return "", false
+}
+
+// isDeniedPath 判断某个 OS 路径是否落在保护范围内：
+// 命中配置文件/日志文件本体，或路径中任一段命中保护名单
+func (s *Server) isDeniedPath(osPath string) bool {
+	if osPath == "" {
+		return false
+	}
+	if s.confInfo != nil || s.logInfo != nil {
+		if fi, err := os.Stat(osPath); err == nil && s.isProtectedFile(fi) {
+			return true
+		}
+	}
+	rel, ok := s.relToRoot(osPath)
+	if !ok {
+		return false
+	}
+	for _, seg := range strings.Split(rel, string(os.PathSeparator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if s.isDeniedName(seg) {
+			return true
+		}
+	}
+	return false
+}

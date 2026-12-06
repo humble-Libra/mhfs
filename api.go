@@ -129,10 +129,10 @@ func (s *Server) isHidden(name string) bool {
 	return false
 }
 
-// hasHiddenSegment 检查路径中任一段是否命中 hidden 规则
+// hasHiddenSegment 检查路径中任一段是否命中 hidden 或内置保护名单
 func (s *Server) hasHiddenSegment(urlPath string) bool {
 	for _, seg := range strings.Split(filepath.ToSlash(urlPath), "/") {
-		if seg != "" && seg != "." && s.isHidden(seg) {
+		if seg != "" && seg != "." && s.isDeniedName(seg) {
 			return true
 		}
 	}
@@ -222,7 +222,7 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	osPath, ok := s.resolve(urlPath)
-	if !ok {
+	if !ok || s.isDeniedPath(osPath) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -265,11 +265,12 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		var dirs, files []fileEntry
 		for _, e := range ents {
-			if s.isHidden(e.Name()) {
-				continue
-			}
 			info, err := e.Info()
 			if err != nil {
+				continue
+			}
+			// 名称命中外，还要按文件身份再比一次：配置改成别的名字也躲不掉
+			if s.isProtectedEntry(e.Name(), info) {
 				continue
 			}
 			full := filepath.Join(osPath, e.Name())
@@ -300,7 +301,8 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 // GET /mini-file/exist?file=/a/b.txt
 func (s *Server) apiExist(w http.ResponseWriter, r *http.Request) {
 	osPath, ok := s.resolve(normalizeURLPath(formVal(r, "file")))
-	if !ok {
+	// 保护对象对外一律"不存在"，避免被用来探测配置文件位置
+	if !ok || s.isDeniedPath(osPath) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -337,14 +339,18 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 			if err != nil || len(resp.Files) >= limit {
 				return nil
 			}
-			if !strings.Contains(strings.ToLower(d.Name()), kw) {
-				return nil
-			}
-			if s.isHidden(d.Name()) {
-				return nil
-			}
 			info, err := d.Info()
 			if err != nil {
+				return nil
+			}
+			// 名称或文件身份命中保护：目录直接跳过，不再往下递归
+			if s.isProtectedEntry(d.Name(), info) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.Contains(strings.ToLower(d.Name()), kw) {
 				return nil
 			}
 			rel, _ := filepath.Rel(root, p)
@@ -409,7 +415,7 @@ func (s *Server) apiNewDir(w http.ResponseWriter, r *http.Request) {
 	r.ParseMultipartForm(4 << 20)
 	urlPath := normalizeURLPath(formVal(r, "filepath"))
 	osPath, ok := s.resolve(urlPath)
-	if !ok || urlPath == "/" {
+	if !ok || urlPath == "/" || s.isDeniedPath(osPath) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -437,6 +443,11 @@ func (s *Server) apiRename(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
+	// 保护对象既不能被移走（搬出保护范围），也不能被覆盖（把 ini 换成自己的）
+	if s.isDeniedPath(oldPath) || s.isDeniedPath(newPath) {
+		jsonErr(w, http.StatusForbidden, "permission denied")
+		return
+	}
 	if s.maskOf(r, oldPath)&PermD == 0 || s.maskOf(r, filepath.Dir(newPath))&PermW == 0 {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
@@ -457,6 +468,10 @@ func (s *Server) apiRemove(w http.ResponseWriter, r *http.Request) {
 	// 关键修复：空路径/根目录一律拒绝，避免把共享根删掉
 	if !ok || urlPath == "/" || osPath == "" {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
+		return
+	}
+	if s.isDeniedPath(osPath) {
+		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
 	}
 	for _, root := range s.Roots {
@@ -497,6 +512,10 @@ func (s *Server) apiNewText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := filepath.Join(dirPath, title)
+	if s.isDeniedPath(target) {
+		jsonErr(w, http.StatusForbidden, "permission denied")
+		return
+	}
 	if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "internal server error")
 		return
@@ -517,6 +536,10 @@ func (s *Server) apiUpdateText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := filepath.Join(dirPath, name)
+	if s.isDeniedPath(target) {
+		jsonErr(w, http.StatusForbidden, "permission denied")
+		return
+	}
 	if s.maskOf(r, target)&PermW == 0 {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
@@ -548,6 +571,10 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
+	if s.isDeniedPath(dirPath) {
+		jsonErr(w, http.StatusForbidden, "permission denied")
+		return
+	}
 	if s.maskOf(r, dirPath)&PermW == 0 {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
@@ -566,6 +593,11 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		defer f.Close()
 		name := filepath.Base(hdr.Filename)
 		dst := filepath.Join(dirPath, name)
+		// 禁止用上传覆盖配置文件/保护名单，否则等于把管理员口令改掉
+		if s.isDeniedPath(dst) {
+			jsonErr(w, http.StatusForbidden, "permission denied")
+			return
+		}
 		out, err := os.Create(dst)
 		if err != nil {
 			jsonErr(w, http.StatusInternalServerError, "internal server error")
@@ -593,6 +625,9 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 			continue
 		}
 		dst := filepath.Join(dirPath, filepath.FromSlash(rel))
+		if s.isDeniedPath(dst) {
+			continue
+		}
 		os.MkdirAll(filepath.Dir(dst), 0o755)
 		in, err := fh.Open()
 		if err != nil {
@@ -617,7 +652,7 @@ func (s *Server) apiDownload(w http.ResponseWriter, r *http.Request, urlPath str
 		return
 	}
 	osPath, ok := s.resolve(urlPath)
-	if !ok {
+	if !ok || s.isDeniedPath(osPath) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -631,7 +666,7 @@ func (s *Server) apiDownload(w http.ResponseWriter, r *http.Request, urlPath str
 		http.NotFound(w, r)
 		return
 	}
-	if s.isHidden(st.Name()) {
+	if s.isDeniedName(st.Name()) {
 		http.NotFound(w, r)
 		return
 	}
@@ -654,7 +689,7 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 		return
 	}
 	osPath, ok := s.resolve(urlPath)
-	if !ok {
+	if !ok || s.isDeniedPath(osPath) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -675,7 +710,17 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 	defer zw.Close()
 	base := osPath
 	filepath.WalkDir(osPath, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
+			return nil
+		}
+		// 打包时同样跳过保护对象，否则 zip 会成为绕过屏蔽的通道
+		if fi, e := d.Info(); e == nil && s.isProtectedEntry(d.Name(), fi) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		rel, _ := filepath.Rel(base, p)

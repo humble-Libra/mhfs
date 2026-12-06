@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,6 +38,12 @@ type Server struct {
 	handler http.Handler
 	srvMu   sync.Mutex
 	srv     *http.Server
+
+	confAbs  string      // 配置文件绝对路径，永不对外暴露
+	logAbs   string      // 运行日志绝对路径，永不对外暴露
+	confInfo os.FileInfo // 配置文件身份，用于识别改名/短名/硬链接
+	logInfo  os.FileInfo
+	allowINI bool // expose.ini = true 时允许共享 .ini
 }
 
 // start 启动（或重启）HTTP 监听
@@ -169,12 +176,27 @@ func main() {
 		}
 	}
 
-	s := &Server{cfg: cfg, Roots: cfg.RootPaths, guard: newLoginGuard()}
+	s := &Server{cfg: cfg, Roots: cfg.RootPaths, guard: newLoginGuard(), allowINI: cfg.ExposeINI}
+	if cfg.ConfFile != "" {
+		if abs, err := filepath.Abs(cfg.ConfFile); err == nil {
+			s.confAbs = abs
+			if fi, e := os.Stat(abs); e == nil {
+				s.confInfo = fi
+			}
+		}
+	}
 	if cfg.LogDir != "" {
 		os.MkdirAll(cfg.LogDir, 0o755)
-		f, err := os.OpenFile(cfg.LogDir+string(os.PathSeparator)+"ops.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		logPath := cfg.LogDir + string(os.PathSeparator) + "ops.log"
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		if err == nil {
 			s.logFile = f
+			if abs, e := filepath.Abs(logPath); e == nil {
+				s.logAbs = abs
+				if fi, e2 := os.Stat(abs); e2 == nil {
+					s.logInfo = fi
+				}
+			}
 		}
 	}
 
@@ -185,6 +207,7 @@ func main() {
 	s.tpl = tpl
 
 	printBanner(cfg)
+	warnIfConfExposed(s)
 
 	sub, err := fs.Sub(assetFS, "asset")
 	if err != nil {
@@ -249,6 +272,22 @@ func printBanner(cfg *Config) {
 	fmt.Printf("    Local URL:\thttp://127.0.0.1:%d\n", cfg.Port)
 	fmt.Println()
 	fmt.Println("  浏览器打开上面的地址即可访问；控制台输入 help 管理账户与配置，quit 停止服务。")
+	fmt.Println()
+}
+
+// warnIfConfExposed 配置文件落在共享目录里时给出提示（此时它已被屏蔽）
+func warnIfConfExposed(s *Server) {
+	if s.confAbs == "" {
+		return
+	}
+	if _, ok := s.relToRoot(s.confAbs); !ok {
+		return
+	}
+	fmt.Printf("   [安全] 配置文件 %s 位于共享目录内，已在列表/下载/搜索/打包中屏蔽\n",
+		filepath.Base(s.confAbs))
+	if !s.allowINI {
+		fmt.Println("   [安全] .ini 文件默认整体不对外暴露；确需共享可在配置中写 expose.ini = true")
+	}
 	fmt.Println()
 }
 

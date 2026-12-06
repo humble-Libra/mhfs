@@ -32,6 +32,7 @@ type Config struct {
 	FileRemove     int
 	MaxUpload      int      // 单请求上传上限（MB），0 表示不限制
 	Hidden         []string // 列表中隐藏的名称/通配符
+	ExposeINI      bool     // 允许共享 .ini 文件（默认关闭，防止配置里的口令泄露）
 	Accounts       map[string]*Account
 	Order          []string
 	ConfFile       string
@@ -103,6 +104,13 @@ func loadConfig(path string, cfg *Config) error {
 		}
 		key := strings.ToLower(strings.TrimSpace(k))
 		val := trimQuotes(v)
+
+		// expose.ini 是全局开关，写在哪个位置都认（常见做法是直接追加到文件末尾，
+		// 若按段解析会被当成账户键而静默失效）
+		if key == "expose.ini" {
+			cfg.ExposeINI = strings.EqualFold(val, "true") || val == "1"
+			continue
+		}
 
 		if section == "" {
 			switch key {
