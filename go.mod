@@ -1,3 +1,3 @@
-module mini-file
+module mhfs
 
 go 1.18

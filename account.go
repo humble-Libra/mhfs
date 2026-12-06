@@ -9,10 +9,10 @@ import (
 type PermMask uint8
 
 const (
-	PermR PermMask = 1 << 0
-	PermW PermMask = 1 << 1
-	PermD PermMask = 1 << 2
-	PermAll        = PermR | PermW | PermD
+	PermR   PermMask = 1 << 0
+	PermW   PermMask = 1 << 1
+	PermD   PermMask = 1 << 2
+	PermAll          = PermR | PermW | PermD
 )
 
 func (p PermMask) String() string {

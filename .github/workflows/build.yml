@@ -1,0 +1,145 @@
+name: build
+
+# 多平台编译全部在 CI 完成：本地只负责 windows/amd64 的快速自测，
+# 避免 Windows 上连续交叉编译（跨平台标准库重编译）导致的长时间卡住。
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "0"
+  GO_VERSION: "1.22"
+
+jobs:
+  check:
+    name: check (fmt/vet/test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: gofmt
+        shell: bash
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "以下文件未格式化："
+            echo "$out"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+
+  build:
+    name: build ${{ matrix.label }}
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: windows, goarch: amd64,  goarm: "",  label: windows-amd64,  ext: .exe }
+          - { goos: windows, goarch: "386",  goarm: "",  label: windows-386,    ext: .exe }
+          - { goos: windows, goarch: arm64,  goarm: "",  label: windows-arm64,  ext: .exe }
+          - { goos: linux,   goarch: amd64,  goarm: "",  label: linux-amd64,    ext: "" }
+          - { goos: linux,   goarch: "386",  goarm: "",  label: linux-386,      ext: "" }
+          - { goos: linux,   goarch: arm,    goarm: "7", label: linux-armv7,    ext: "" }
+          - { goos: linux,   goarch: arm64,  goarm: "",  label: linux-arm64,    ext: "" }
+          - { goos: linux,   goarch: loong64, goarm: "", label: linux-loong64,  ext: "" }
+          - { goos: darwin,  goarch: amd64,  goarm: "",  label: darwin-amd64,   ext: "" }
+          - { goos: darwin,  goarch: arm64,  goarm: "",  label: darwin-arm64,   ext: "" }
+          - { goos: freebsd, goarch: amd64,  goarm: "",  label: freebsd-amd64,  ext: "" }
+          - { goos: freebsd, goarch: arm64,  goarm: "",  label: freebsd-arm64,  ext: "" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: resolve version
+        id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "ver=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ver=dev-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: build
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          VER: ${{ steps.v.outputs.ver }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          file="mhfs-${VER}-${{ matrix.label }}${{ matrix.ext }}"
+          go build -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.version=${VER}" \
+            -o "out/${file}" .
+          ls -lh "out/${file}"
+
+      - name: smoke (linux-amd64)
+        if: matrix.label == 'linux-amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=$(ls out/mhfs-*)
+          chmod +x "$bin"
+          "$bin" --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum mhfs-* > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

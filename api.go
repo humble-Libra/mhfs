@@ -275,9 +275,9 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 			full := filepath.Join(osPath, e.Name())
 			fe := fileEntry{
 				Name: e.Name(), Dir: info.IsDir(), Size: info.Size(),
-				Modified: info.ModTime().Format("2006-01-02 15:04:05"),
-				Icon:     iconFor(e.Name(), info.IsDir()),
-				Mask:     maskString(s.maskOf(r, full)),
+				Modified:  info.ModTime().Format("2006-01-02 15:04:05"),
+				Icon:      iconFor(e.Name(), info.IsDir()),
+				Mask:      maskString(s.maskOf(r, full)),
 				GuestMask: maskString(s.cfg.guestMaskFor(full)),
 			}
 			if info.IsDir() {
@@ -693,4 +693,3 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 	})
 	s.opsLog(r, currentUser(r), "downloaded", urlPath)
 }
-

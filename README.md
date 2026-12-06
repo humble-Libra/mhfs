@@ -28,11 +28,27 @@ mini-file/
 
 ## 编译
 
+本地只编当前平台（秒级）：
+
 ```powershell
-pwsh -File .\build.ps1
+pwsh -File .\build.ps1              # → dist\mhfs.exe
+pwsh -File .\build.ps1 -Arch 386    # 指定 windows/386
 ```
 
-产物：`dist\mini-file.exe`（go1.18.1，`-trimpath -ldflags "-s -w"`，CGO 关闭）。
+多平台产物由 GitHub Actions 编译（`.github/workflows/build.yml`），覆盖 12 个目标：
+
+| 系统 | 架构 |
+|---|---|
+| windows | amd64 / 386 / arm64 |
+| linux | amd64 / 386 / armv7 / arm64 / loong64 |
+| darwin | amd64 / arm64 |
+| freebsd | amd64 / arm64 |
+
+- push 到 `main`、PR、手动 `workflow_dispatch`：跑 `gofmt` / `go vet` / `go test` + 全矩阵编译，产物在 Actions 的 Artifacts。
+- 推 `v*` tag：额外发布 Release，附全部二进制与 `SHA256SUMS.txt`。
+- 不想本地编也不想等：`pwsh -File .\build.ps1 -Ci`（用 `gh` 触发 CI）。
+
+**不要在本地 for 循环交叉编译**：每个新 `GOOS/GOARCH` 都要重编整套标准库，Windows 上会长时间没输出，看起来像卡死。
 
 ## 运行
 

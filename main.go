@@ -15,7 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 )
 
 //go:embed asset
@@ -24,7 +23,9 @@ var assetFS embed.FS
 //go:embed web
 var webFS embed.FS
 
-var version = "1.0"
+// version 由构建时注入：-ldflags "-X main.version=v1.2.3"
+// 本地直接 go build 时显示 dev
+var version = "dev"
 
 type Server struct {
 	cfg     *Config
@@ -81,22 +82,7 @@ func (s *Server) restart() error {
 	return s.start()
 }
 
-// consoleIsOurs 判断控制台是否只属于本进程（双击运行的情形）
-func consoleIsOurs() bool {
-	k := syscall.NewLazyDLL("kernel32.dll")
-	p := k.NewProc("GetConsoleProcessList")
-	var buf [8]uint32
-	n, _, _ := p.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	return n == 1
-}
-
-// pauseIfDoubleClick 双击启动时停住窗口，避免报错一闪而过
-func pauseIfDoubleClick() {
-	if consoleIsOurs() {
-		fmt.Print("\n按回车键退出...")
-		fmt.Scanln()
-	}
-}
+// consoleIsOurs / pauseIfDoubleClick 见 platform.go 与 platform_windows.go / platform_other.go
 
 func fatal(msg string) {
 	fmt.Fprintf(os.Stderr, "\n[错误] %s\n", msg)
@@ -152,10 +138,10 @@ func main() {
 	cfg.RootPaths = splitPaths(confPath)
 	cfg.ConfFile = confFile
 
-	// 未显式指定 -file 时，自动读取当前目录的 mini-file.ini（兼容旧 chfs.ini），
+	// 未显式指定 -file 时，自动读取当前目录的 mhfs.ini（兼容旧的 mini-file.ini / chfs.ini），
 	// 否则每次启动都读不到上次控制台保存的账户，反复提示"创建管理员"
 	if cfg.ConfFile == "" {
-		for _, name := range []string{"mini-file.ini", "chfs.ini"} {
+		for _, name := range []string{"mhfs.ini", "mini-file.ini", "chfs.ini"} {
 			if st, e := os.Stat(name); e == nil && !st.IsDir() {
 				cfg.ConfFile = name
 				break
@@ -397,7 +383,3 @@ func (s *Server) opsLog(r *http.Request, user, action, target string) {
 	s.logFile.WriteString(line)
 	s.logMu.Unlock()
 }
-
-
-
-

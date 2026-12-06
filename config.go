@@ -17,24 +17,24 @@ type Account struct {
 
 // Config 汇总命令行与 ini 配置（可由管理控制台并发修改，读取需持锁）
 type Config struct {
-	mu          sync.RWMutex
-	Port        int
-	RootPaths   []string
-	Allow       []string
-	LogDir      string
-	HTMLTitle   string
-	HTMLNotice  string
-	ImagePreview bool
+	mu             sync.RWMutex
+	Port           int
+	RootPaths      []string
+	Allow          []string
+	LogDir         string
+	HTMLTitle      string
+	HTMLNotice     string
+	ImagePreview   bool
 	FolderDownload string
-	SSLCert     string
-	SSLKey      string
+	SSLCert        string
+	SSLKey         string
 	SessionTimeout int
 	FileRemove     int
 	MaxUpload      int      // 单请求上传上限（MB），0 表示不限制
 	Hidden         []string // 列表中隐藏的名称/通配符
 	Accounts       map[string]*Account
-	Order       []string
-	ConfFile    string
+	Order          []string
+	ConfFile       string
 }
 
 func defaultConfig() *Config {
@@ -166,4 +166,3 @@ func splitList(v string) []string {
 	}
 	return out
 }
-
