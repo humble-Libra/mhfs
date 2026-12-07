@@ -9,6 +9,8 @@
 服务端只用 Go 标准库，前端只有三个自有文件（`app.css`、`app.js`、`favicon.svg`），不引任何第三方库。
 第三方来源说明见 [REFERENCES.md](REFERENCES.md)。Windows 单 exe 运行。
 
+![界面预览](asset/screenshot.png)
+
 ## 目录
 
 ```
@@ -21,7 +23,7 @@ mini-file/
 ├─ account.go           权限位（R/W/D）、路径解析、规则匹配
 ├─ auth.go              JWT（HS256）签发与校验
 ├─ api.go               全部 /mini-file/* 接口
-├─ asset/               前端资源（app.css / app.js / favicon.svg，均为本项目自有实现）
+├─ asset/               前端资源（app.css / app.js / favicon.svg / screenshot.png）
 ├─ web/index.html       页面模板
 ├─ build.ps1            编译脚本
 ├─ dist/                产物：mini-file.exe + mini-file.ini
