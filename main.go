@@ -51,6 +51,14 @@ type Server struct {
 func (s *Server) start() error {
 	addr := fmt.Sprintf(":%d", s.cfg.Port)
 	ln, err := net.Listen("tcp", addr)
+	if err != nil && s.cfg.Port == 80 {
+		// 80 端口无权限或被占用时退到 8080，避免默认配置直接起不来
+		if ln2, err2 := net.Listen("tcp", ":8080"); err2 == nil {
+			fmt.Printf("端口 80 无法监听（%v），已改用 8080\n", err)
+			ln, err = ln2, nil
+			s.cfg.Port = 8080
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -207,7 +215,6 @@ func main() {
 	}
 	s.tpl = tpl
 
-	printBanner(cfg)
 	warnRulePaths(cfg)
 	warnWeakAccounts(cfg)
 	warnAllow(cfg)
@@ -237,6 +244,7 @@ func main() {
 		}
 		fatal("服务启动失败: " + err.Error())
 	}
+	printBanner(cfg)
 
 	// 交互控制台：可在服务运行时随时改密码、建用户、改配置
 	if interactiveStdin() || forceConsole {
