@@ -14,6 +14,7 @@ var protectedPatterns = []string{
 	".git", ".hg", ".svn", ".ssh", ".aws", ".gnupg", ".docker", ".kube",
 	// 环境变量与凭据文件
 	".env", ".env.*", ".netrc", ".npmrc", ".pgpass", ".htpasswd", ".my.cnf", ".git-credentials",
+	".gitconfig", ".bash_history", ".zsh_history",
 	"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "*.ppk",
 	// 私钥与证书
 	"*.pem", "*.key", "*.pfx", "*.p12", "*.jks", "*.keystore", "*.kdbx", "*.ovpn",

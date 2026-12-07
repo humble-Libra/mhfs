@@ -24,9 +24,6 @@ mini-file/
 ├─ web/index.html       页面模板
 ├─ build.ps1            编译脚本
 ├─ dist/                产物：mini-file.exe + mini-file.ini
-├─ docs/                逆向分析、重建、安全审计报告与截图
-├─ reverse/             逆向数据 dump 与解析/探测脚本
-└─ audit/               安全测试脚本、三套账户配置、测试根目录
 ```
 
 ## 编译

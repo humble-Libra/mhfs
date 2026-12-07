@@ -54,10 +54,10 @@ a:hover { text-decoration: underline; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 
 .icon {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     display: inline-block;
-    vertical-align: -3px;
+    vertical-align: -4px;
     fill: none;
     stroke: currentColor;
     stroke-width: 1.8;
@@ -66,7 +66,7 @@ a:hover { text-decoration: underline; }
     flex: none;
 }
 
-.icon-lg { width: 20px; height: 20px; }
+.icon-lg { width: 22px; height: 22px; }
 
 .shell {
     max-width: 1180px;
@@ -146,7 +146,7 @@ a:hover { text-decoration: underline; }
 .btn.sm { min-height: 26px; padding: 2px 8px; font-size: 12px; }
 .btn.block { display: flex; width: 100%; justify-content: center; }
 
-.btn .icon { width: 15px; height: 15px; }
+.btn .icon { width: 17px; height: 17px; }
 
 .file-label { position: relative; overflow: hidden; }
 .file-label input[type="file"] {
@@ -255,11 +255,36 @@ table.files tbody tr:hover { background: var(--hover); }
 .namecell {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     min-width: 0;
 }
 
-.namecell .ficon { color: var(--dim); flex: none; }
+/* 文件类型图标：放大并按类别上色，扫一眼就能分辨 */
+.namecell .ficon {
+    width: 26px;
+    height: 26px;
+    stroke-width: 1.6;
+    color: var(--dim);
+    flex: none;
+}
+
+.col-name[data-icon="folder"] .ficon { color: #f0a92e; }
+.col-name[data-icon="image"] .ficon { color: #22c55e; }
+.col-name[data-icon="video"] .ficon { color: #8b5cf6; }
+.col-name[data-icon="audio"] .ficon { color: #ec4899; }
+.col-name[data-icon="archive"] .ficon { color: #f59e0b; }
+.col-name[data-icon="code"] .ficon { color: #3b82f6; }
+.col-name[data-icon="pdf"] .ficon { color: #e5484d; }
+.col-name[data-icon="doc"] .ficon { color: #0ea5e9; }
+.col-name[data-icon="text"] .ficon { color: #7c8b9c; }
+.col-name[data-icon="sheet"] .ficon { color: #16a34a; }
+.col-name[data-icon="slide"] .ficon { color: #ea580c; }
+.col-name[data-icon="database"] .ficon { color: #06b6d4; }
+.col-name[data-icon="font"] .ficon { color: #a855f7; }
+.col-name[data-icon="disk"] .ficon { color: #64748b; }
+.col-name[data-icon="app"] .ficon { color: #6366f1; }
+.col-name[data-icon="binary"] .ficon { color: #64748b; }
+.col-name[data-icon="file"] .ficon { color: #94a3b8; }
 .namecell a {
     overflow: hidden;
     text-overflow: ellipsis;

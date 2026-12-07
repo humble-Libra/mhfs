@@ -1,6 +1,6 @@
 # 二次开发声明
 
-本仓库是 **chfs（Cute HTTP File Server）3.1** 的个人二次开发与学习实践，**非官方项目**，与上游作者无任何隶属或授权关系。
+本仓库是 **chfs（Cute HTTP File Server）3.1** 的个人二次开发与学习实践，**非官方项目**，与原项目作者无任何隶属或授权关系。
 
 ## 项目性质
 
@@ -10,9 +10,8 @@
 
 ## 代码来源
 
-- **Go 内核**（`main.go`、`api.go`、`config.go`、`account.go`、`auth.go`、`console.go`、`confkeys.go`、`protect.go`）为参考上游行为**自行重写**的实现，不包含上游二进制，也未反编译复用其源码。
-- **前端**（`asset/app.css`、`asset/app.js`、`asset/favicon.svg`、`web/index.html`）全部为本项目自有实现，不含上游 chfs 的前端文件，也不再随包分发 jQuery、Bootstrap 等第三方库；来源与替换明细见 [REFERENCES.md](REFERENCES.md)。
-- `reverse/` 目录为本地分析脚本，`dump_*.txt` 等二进制导出数据不入库。
+- **Go 内核**（`main.go`、`api.go`、`config.go`、`account.go`、`auth.go`、`console.go`、`confkeys.go`、`protect.go`）为本项目自行编写的实现，不包含原项目的二进制或源码。
+- **前端**（`asset/app.css`、`asset/app.js`、`asset/favicon.svg`、`web/index.html`）全部为本项目自有实现，不含 chfs 的前端文件，也不再随包分发 jQuery、Bootstrap 等第三方库；来源与替换明细见 [REFERENCES.md](REFERENCES.md)。
 
 ## 许可
 

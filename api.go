@@ -114,28 +114,36 @@ func iconFor(name string, dir bool) string {
 	}
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
-	case ".txt", ".log", ".md", ".ini", ".conf", ".nfo":
-		return "doc"
+	case ".txt", ".log", ".md", ".markdown", ".ini", ".conf", ".cfg", ".nfo", ".tex":
+		return "text"
 	case ".pdf":
 		return "pdf"
-	case ".doc", ".docx", ".rtf", ".odt":
+	case ".doc", ".docx", ".rtf", ".odt", ".pages":
 		return "doc"
-	case ".xls", ".xlsx", ".csv", ".tsv", ".ods":
+	case ".xls", ".xlsx", ".csv", ".tsv", ".ods", ".numbers":
 		return "sheet"
-	case ".ppt", ".pptx", ".odp":
+	case ".ppt", ".pptx", ".odp", ".keynote":
 		return "slide"
-	case ".rar", ".zip", ".7z", ".tar", ".gz", ".bz2", ".xz":
+	case ".rar", ".zip", ".7z", ".tar", ".gz", ".bz2", ".xz", ".zst":
 		return "archive"
 	case ".xml", ".json", ".html", ".htm", ".js", ".css", ".go", ".py", ".c", ".h",
 		".cpp", ".java", ".sh", ".bat", ".ps1", ".sql", ".yml", ".yaml", ".toml":
 		return "code"
-	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico":
+	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico", ".heic", ".raw":
 		return "image"
-	case ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg":
+	case ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus", ".wma":
 		return "audio"
-	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm":
+	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts":
 		return "video"
-	case ".exe", ".dll", ".so", ".bin", ".iso", ".msi":
+	case ".db", ".sqlite", ".sqlite3", ".mdb", ".accdb":
+		return "database"
+	case ".ttf", ".otf", ".woff", ".woff2", ".eot":
+		return "font"
+	case ".iso", ".img", ".vhd", ".vhdx":
+		return "disk"
+	case ".exe", ".msi", ".apk", ".ipa", ".dmg", ".deb", ".rpm", ".appx":
+		return "app"
+	case ".dll", ".so", ".dylib", ".bin", ".dat":
 		return "binary"
 	}
 	return "file"

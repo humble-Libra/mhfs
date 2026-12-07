@@ -21,7 +21,8 @@
 
     var ICON_KEYS = {
         folder: 1, file: 1, image: 1, audio: 1, video: 1, archive: 1,
-        code: 1, pdf: 1, doc: 1, sheet: 1, slide: 1, binary: 1
+        code: 1, pdf: 1, doc: 1, text: 1, sheet: 1, slide: 1,
+        database: 1, font: 1, disk: 1, app: 1, binary: 1
     };
     var TEXT_EXT = [
         ".txt", ".csv", ".tsv", ".md", ".markdown", ".log", ".ini", ".conf", ".inf",
@@ -426,8 +427,10 @@
 
         // 文件名
         var tdName = el("td", "col-name");
+        var key = iconKey(f.icon);
+        tdName.setAttribute("data-icon", key);
         var cell = el("div", "namecell");
-        cell.appendChild(icon(iconKey(f.icon), "ficon"));
+        cell.appendChild(icon(key, "ficon"));
         var a = el("a");
         a.href = f.dir ? "#" + encPath(fileSegs) : sharePath(fileSegs);
         a.target = f.dir ? "_self" : "_blank";
