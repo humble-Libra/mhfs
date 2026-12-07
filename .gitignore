@@ -30,3 +30,9 @@
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ---- 逆向/审计资料与测试：只在本地保留，不入库 ----
+/reverse/
+/audit/
+/docs/
+/*_test.go
