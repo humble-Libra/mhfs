@@ -18,6 +18,7 @@
     var maxMB = Number(body.getAttribute("data-max-upload"));
     var MAX_UPLOAD = (maxMB > 0 ? maxMB : 2048) * 1024 * 1024;
     var FOLDER_ZIP = body.getAttribute("data-folder-zip") !== "false";
+    var IMAGE_PREVIEW = body.getAttribute("data-image-preview") !== "false";
 
     var ICON_KEYS = {
         folder: 1, file: 1, image: 1, audio: 1, video: 1, archive: 1,
@@ -32,7 +33,10 @@
         ".yaml", ".yml", ".toml", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".sql", ".tex",
         ".nfo", ".mak"
     ];
-    var VIDEO_EXT = [".mp4", ".webm", ".ogg", ".ogv"];
+    var VIDEO_EXT = [".mp4", ".webm", ".ogg", ".ogv", ".m4v", ".mov"];
+    var IMAGE_EXT = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico", ".avif"];
+    var AUDIO_EXT = [".mp3", ".wav", ".flac", ".aac", ".m4a", ".oga", ".opus"];
+    var PDF_EXT = [".pdf"];
 
     // ---------------------------------------------------------------- 基础工具
 
@@ -113,6 +117,21 @@
         return !!f && !f.dir && f.mask.indexOf("R") >= 0 && VIDEO_EXT.indexOf(extOf(f.name)) >= 0;
     }
 
+    // 页内预览类型：image / video / audio / pdf，其余返回空串
+    function previewKind(f) {
+        if (!f || f.dir || !f.mask || f.mask.indexOf("R") < 0) return "";
+        var e = extOf(f.name);
+        if (IMAGE_EXT.indexOf(e) >= 0) return IMAGE_PREVIEW ? "image" : "";
+        if (VIDEO_EXT.indexOf(e) >= 0) return "video";
+        if (AUDIO_EXT.indexOf(e) >= 0) return "audio";
+        if (PDF_EXT.indexOf(e) >= 0) return "pdf";
+        return "";
+    }
+
+    function previewURL(segs) {
+        return API + "preview?filepath=" + encodeURIComponent(rawPath(segs));
+    }
+
     // ---------------------------------------------------------------- 请求
 
     function request(url, opts) {
@@ -157,7 +176,7 @@
     function modal(opts) {
         opts = opts || {};
         var backdrop = el("div", "backdrop");
-        var box = el("div", "modal" + (opts.wide ? " wide" : ""));
+        var box = el("div", "modal" + (opts.wide ? " wide" : "") + (opts.preview ? " preview" : ""));
         box.setAttribute("role", "dialog");
         box.setAttribute("aria-modal", "true");
 
@@ -418,6 +437,7 @@
 
     function rowFor(f) {
         var fileSegs = f.path ? splitPath(f.path) : state.segs.concat([f.name]);
+        var kind = previewKind(f);
         var tr = el("tr");
         if (f.dir) tr.setAttribute("data-dir", "1");
         // 排序键挂在 tr 上：applySort 用 tr[data-sort-*] 选择行
@@ -432,10 +452,17 @@
         var cell = el("div", "namecell");
         cell.appendChild(icon(key, "ficon"));
         var a = el("a");
-        a.href = f.dir ? "#" + encPath(fileSegs) : sharePath(fileSegs);
+        a.href = f.dir ? "#" + encPath(fileSegs) : (kind ? previewURL(fileSegs) : sharePath(fileSegs));
         a.target = f.dir ? "_self" : "_blank";
         a.rel = "noopener";
         a.title = f.name;
+        if (kind) {
+            a.setAttribute("data-preview", kind);
+            a.addEventListener("click", function (e) {
+                e.preventDefault();
+                openPreview(f, fileSegs);
+            });
+        }
         highlight(a, f.name, state.keyword);
         cell.appendChild(a);
         tdName.appendChild(cell);
@@ -472,14 +499,10 @@
             dl.appendChild(icon("download"));
             ops.appendChild(dl);
         }
-        if (isPlayable(f)) {
-            var play = el("a", "btn sm ok");
-            play.href = sharePath(fileSegs);
-            play.target = "_blank";
-            play.rel = "noopener";
-            play.title = "播放";
-            play.appendChild(icon("play"));
-            ops.appendChild(play);
+        if (kind) {
+            var pv = opButton("", kind === "video" ? "play" : (kind === "audio" ? "audio" : (kind === "pdf" ? "pdf" : "image")), "在线预览");
+            pv.addEventListener("click", function () { openPreview(f, fileSegs); });
+            ops.appendChild(pv);
         }
         if (!f.dir && f.guestMask && f.guestMask.indexOf("R") >= 0) {
             ops.appendChild(opButton("", "link", "复制分享链接", "share", sharePath(fileSegs)));
@@ -908,6 +931,71 @@
             });
     }
 
+    // ---------------------------------------------------------------- 页内预览
+
+    // 图片/视频/音频/PDF 都在当前页面弹层里看，不跳新标签页
+    function openPreview(f, segs) {
+        var kind = previewKind(f);
+        if (!kind) return null;
+        var src = previewURL(segs);
+        var media;
+        if (kind === "image") {
+            media = el("img", "preview-img");
+            media.alt = f.name;
+            media.src = src;
+        } else if (kind === "video") {
+            media = el("video", "preview-media");
+            media.controls = true;
+            media.autoplay = true;
+            media.setAttribute("playsinline", "");
+            media.src = src;
+        } else if (kind === "audio") {
+            media = el("audio", "preview-audio");
+            media.controls = true;
+            media.autoplay = true;
+            media.src = src;
+        } else {
+            media = el("iframe", "preview-frame");
+            media.title = f.name;
+            media.src = src;
+        }
+
+        var hint = el("div", "hint", "");
+        media.addEventListener("error", function () {
+            hint.textContent = "无法预览该文件，可以直接下载后查看";
+        });
+
+        var meta = el("div", "preview-meta");
+        var info = [];
+        if (f.size) info.push(fmtSize(f.size));
+        if (f.modified) info.push(f.modified);
+        meta.appendChild(el("span", "muted", info.join(" · ")));
+        var dl = el("a", "btn sm primary", "下载");
+        dl.href = sharePath(segs);
+        dl.setAttribute("download", "");
+        meta.appendChild(dl);
+
+        var box = el("div", "preview-box");
+        box.appendChild(media);
+        box.appendChild(hint);
+        box.appendChild(meta);
+
+        return modal({
+            title: f.name,
+            wide: true,
+            preview: true,
+            body: box,
+            buttons: [{ text: "关闭" }],
+            onClose: function () {
+                if (media.pause) { try { media.pause(); } catch (e) { /* 忽略 */ } }
+                media.removeAttribute("src");
+                if (kind === "video" || kind === "audio") {
+                    try { media.load(); } catch (e) { /* 忽略 */ }
+                }
+            }
+        });
+    }
+
     // ---------------------------------------------------------------- 分享链接
 
     function shareFile(url) {
@@ -1298,6 +1386,9 @@
             segsFromHash: segsFromHash,
             isEditable: isEditable,
             isPlayable: isPlayable,
+            previewKind: previewKind,
+            previewURL: previewURL,
+            openPreview: openPreview,
             iconKey: iconKey,
             rowFor: rowFor,
             render: render,

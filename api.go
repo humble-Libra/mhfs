@@ -332,11 +332,13 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(rest, "downloaddir/"):
 		s.apiDownloadDir(w, r, strings.TrimPrefix(rest, "downloaddir/"))
 	case rest == "preview":
-		if !s.cfg.ImagePreview {
+		// image.preview 只管图片；视频/音频/PDF 的预览不受它影响
+		p := normalizeURLPath(formVal(r, "filepath"))
+		if !s.cfg.ImagePreview && isImageName(p) {
 			jsonErr(w, http.StatusForbidden, "preview disabled")
 			return
 		}
-		s.apiDownload(w, r, formVal(r, "filepath"))
+		s.apiDownload(w, r, p)
 	default:
 		http.NotFound(w, r)
 	}

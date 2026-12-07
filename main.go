@@ -478,11 +478,12 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.tpl.ExecuteTemplate(w, "index.html", map[string]interface{}{
-		"Title":     s.cfg.HTMLTitle,
-		"Notice":    s.cfg.HTMLNotice,
-		"Version":   version,
-		"FolderZip": strings.EqualFold(s.cfg.FolderDownload, "enable"),
-		"MaxUpload": s.cfg.MaxUpload, // MB，0 表示不限制
+		"Title":        s.cfg.HTMLTitle,
+		"Notice":       s.cfg.HTMLNotice,
+		"Version":      version,
+		"FolderZip":    strings.EqualFold(s.cfg.FolderDownload, "enable"),
+		"MaxUpload":    s.cfg.MaxUpload, // MB，0 表示不限制
+		"ImagePreview": s.cfg.ImagePreview,
 	})
 }
 
