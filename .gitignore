@@ -1,5 +1,5 @@
 # ---- 构建产物 ----
-/dist/*.exe
+/dist/*
 /mini-file.exe
 *.exe
 *.dll
@@ -10,16 +10,11 @@
 *.ini
 !mini-file.example.ini
 
-# ---- 逆向数据（体积大，且来自上游二进制 dump，不入库）----
-/reverse/dump_*.txt
-/reverse/dump_summary.json
-
-# ---- 测试夹具与日志 ----
-/audit/root/
-/audit/log/
-
-# ---- Agent 中间产物 ----
+# ---- 本地调试资料与测试：只在本地保留，不入库 ----
+/reverse/
+/audit/
 /agent/
+/*_test.go
 
 # ---- 编辑器 / 系统 ----
 .vscode/
@@ -30,9 +25,3 @@
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# ---- 逆向/审计资料与测试：只在本地保留，不入库 ----
-/reverse/
-/audit/
-/docs/
-/*_test.go
