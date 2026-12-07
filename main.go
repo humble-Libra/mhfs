@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -207,6 +208,7 @@ func main() {
 	s.tpl = tpl
 
 	printBanner(cfg)
+	warnRulePaths(cfg)
 	warnIfConfExposed(s)
 
 	sub, err := fs.Sub(assetFS, "asset")
@@ -287,6 +289,39 @@ func warnIfConfExposed(s *Server) {
 		filepath.Base(s.confAbs))
 	if !s.allowINI {
 		fmt.Println("   [安全] .ini 文件默认整体不对外暴露；确需共享可在配置中写 expose.ini = true")
+	}
+	fmt.Println()
+}
+
+// warnRulePaths rule.* 只接受标准的绝对路径；写成 URL 风格（/share/x、C:/share/x）
+// 会静默失效——"以为限制了其实没限制"必须启动时点出来
+func warnRulePaths(cfg *Config) {
+	var bad [][3]string
+	for _, name := range cfg.Order {
+		acc, ok := cfg.Accounts[name]
+		if !ok {
+			continue
+		}
+		for k, list := range acc.Rules {
+			if k == "default" {
+				continue
+			}
+			for _, p := range list {
+				broken := !filepath.IsAbs(p)
+				if runtime.GOOS == "windows" && strings.ContainsRune(p, '/') {
+					broken = true
+				}
+				if broken {
+					bad = append(bad, [3]string{name, k, p})
+				}
+			}
+		}
+	}
+	if len(bad) == 0 {
+		return
+	}
+	for _, b := range bad {
+		fmt.Printf("   [警告] [%s] rule.%s 的路径 %q 不是标准绝对路径，该规则不会生效\n", b[0], b[1], b[2])
 	}
 	fmt.Println()
 }

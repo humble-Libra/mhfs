@@ -30,9 +30,23 @@ func matchAnyPattern(patterns []string, lower string) bool {
 	return false
 }
 
+// stripADS 去掉 NTFS 备用数据流后缀：copy2.ini::$DATA 读到的就是 copy2.ini 的内容，
+// 只按名字判断的话这一层保护会被一个后缀绕过去。
+// 只切真正像"数据流"的写法（:: 形式，或冒号后面跟 $DATA 这类系统流名），
+// 免得把 Linux 上合法的 a:b.pem 误判成 a。
+func stripADS(name string) string {
+	if i := strings.Index(name, "::"); i >= 0 {
+		return name[:i]
+	}
+	if i := strings.IndexByte(name, ':'); i >= 0 && strings.Contains(strings.ToUpper(name[i+1:]), "$") {
+		return name[:i]
+	}
+	return name
+}
+
 // isProtectedName 仅按文件名判断是否属于内置保护
 func (s *Server) isProtectedName(name string) bool {
-	lower := strings.ToLower(strings.TrimRight(name, " "))
+	lower := strings.ToLower(strings.TrimRight(stripADS(name), " "))
 	if matchAnyPattern(protectedPatterns, lower) {
 		return true
 	}

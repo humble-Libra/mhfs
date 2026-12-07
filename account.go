@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -60,7 +61,11 @@ func (c *Config) maskFor(acc *Account, osPath string) PermMask {
 
 func (c *Config) maskForLocked(acc *Account, osPath string) PermMask {
 	if acc == nil {
-		// 未配置 [guest] 时，访客拥有全部权限（与 3.1 实测一致）
+		// 匿名访客：已经配置了管理员之后，匿名只保留只读，
+		// 不能匿名上传或删除；完全没配置账户（直接双击临时分享）才维持原版全权
+		if c.hasUserAccountsLocked() {
+			return PermR
+		}
 		return PermAll
 	}
 	lp := strings.ToLower(osPath)
@@ -86,31 +91,75 @@ func (c *Config) maskForLocked(acc *Account, osPath string) PermMask {
 	return mask
 }
 
-// findAccount 按名字取账户，guest 缺省时返回 nil（代表匿名全权）
-func (c *Config) findAccount(name string) *Account {
+// findAccount 按名字取账户，大小写不敏感。
+// 第二个返回值 ok=false 表示 "具名账户不存在"——账户被删除或改名后，
+// 旧 JWT 里的名字就落在这里，调用方必须按无权限处理。
+// 注意它不能和 "匿名且未配置 [guest]" 混为一谈，后者要按默认策略处理
+// （已配置管理员时只读），否则 [Guest] 这类大小写笔误会把匿名用户的权限从 none 抬上去。
+func (c *Config) findAccount(name string) (*Account, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.findAccountLocked(name)
 }
 
-func (c *Config) findAccountLocked(name string) *Account {
-	if name == "" || name == "guest" {
-		if a, ok := c.Accounts["guest"]; ok {
-			return a
+func (c *Config) findAccountLocked(name string) (*Account, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		// 匿名：配了 [guest] 就套用它的规则；
+		// 没配时由 maskForLocked 决定——有管理员账户则只读，否则维持全权
+		if a, ok := c.lookupAccountLocked("guest"); ok {
+			return a, true
 		}
-		return nil
+		return nil, true
 	}
-	return c.Accounts[name]
+	// 精确命中最优先：同时存在 [Admin] 与 [admin] 时结果不应随 map 遍历顺序变化
+	if a, ok := c.Accounts[name]; ok {
+		return a, true
+	}
+	if a, ok := c.lookupAccountLocked(name); ok {
+		return a, true
+	}
+	// guest 是匿名的别名，大小写写错也应视为那段配置生效
+	if strings.EqualFold(name, "guest") {
+		return nil, true
+	}
+	return nil, false
 }
 
-// guestMaskFor 用于列表里 guestMask 字段
+// lookupAccountLocked 大小写不敏感查找（调用方需持锁）
+func (c *Config) lookupAccountLocked(name string) (*Account, bool) {
+	if a, ok := c.Accounts[name]; ok {
+		return a, true
+	}
+	for k, a := range c.Accounts {
+		if strings.EqualFold(k, name) {
+			return a, true
+		}
+	}
+	return nil, false
+}
+
+// guestMaskFor 用于列表里 guestMask 字段：与实际鉴权走同一套判断
 func (c *Config) guestMaskFor(osPath string) PermMask {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if a, ok := c.Accounts["guest"]; ok {
+	if a, ok := c.lookupAccountLocked("guest"); ok {
 		return c.maskForLocked(a, osPath)
 	}
+	if c.hasUserAccountsLocked() {
+		return PermR
+	}
 	return PermAll
+}
+
+// hasUserAccountsLocked 除了 guest 之外是否还存在账户（即是否已配置管理员）
+func (c *Config) hasUserAccountsLocked() bool {
+	for k := range c.Accounts {
+		if !strings.EqualFold(k, "guest") {
+			return true
+		}
+	}
+	return false
 }
 
 // insideRoot 防止符号链接/目录联接把真实路径指到共享目录之外
@@ -141,6 +190,18 @@ func insideRoot(root, p string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
+// insideAnyRoot 真实路径必须落在某个共享根内。
+// 写操作前单独再确认一次：resolve 只校验了父目录，落盘时可能穿过目录联接（junction）
+// 或符号链接跳到共享目录之外。
+func (s *Server) insideAnyRoot(p string) bool {
+	for _, r := range s.Roots {
+		if insideRoot(r, p) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) resolve(urlPath string) (string, bool) {
 	urlPath = filepath.ToSlash(urlPath)
 	if !strings.HasPrefix(urlPath, "/") {
@@ -150,6 +211,11 @@ func (s *Server) resolve(urlPath string) (string, bool) {
 	// （".git." / "abc " 会被系统当成 ".git" / "abc"，可绕过 hidden 与路径判断）
 	for _, seg := range strings.Split(urlPath, "/") {
 		if seg == ".." {
+			return "", false
+		}
+		// Windows 文件名不允许冒号，出现冒号只可能是 NTFS 备用数据流
+		// （x.ini::$DATA 读的是同一个文件的内容），这里直接拒绝整类写法
+		if runtime.GOOS == "windows" && strings.ContainsRune(seg, ':') {
 			return "", false
 		}
 		if seg != "." && seg != "" && strings.TrimRight(seg, ". ") != seg {

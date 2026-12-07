@@ -330,7 +330,7 @@ func (c *console) cmdAnon() {
 		fmt.Println("  ✓ 匿名访问：只读")
 	default:
 		// 保留 guest 账户但把权限置为 none：这样匿名访问会被判定为无权限，
-		// 而不是"没有 guest 段 = 匿名全权"的原版兜底行为
+		// 而不是落到"没有 guest 段"的默认策略上
 		c.s.cfg.Accounts["guest"] = &Account{Name: "guest", Password: "", Rules: map[string][]string{"default": {"none"}}}
 		if !contains(c.s.cfg.Order, "guest") {
 			c.s.cfg.Order = append(c.s.cfg.Order, "guest")

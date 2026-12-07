@@ -58,7 +58,12 @@ func currentUser(r *http.Request) string {
 
 func (s *Server) maskOf(r *http.Request, osPath string) PermMask {
 	user := currentUser(r)
-	acc := s.cfg.findAccount(user)
+	acc, ok := s.cfg.findAccount(user)
+	if !ok {
+		// 具名账户已不存在（被删除或改名）：旧 JWT 立即失去全部权限，
+		// 不能因为查不到就退化成匿名全权
+		return 0
+	}
 	return s.cfg.maskFor(acc, osPath)
 }
 
@@ -128,8 +133,13 @@ func isImageName(name string) bool {
 	return false
 }
 
+// safeFilename 让文件名能安全放进 Content-Disposition 的引号里
+func safeFilename(name string) string {
+	return strings.NewReplacer(`"`, "", `\`, "", "\r", "", "\n", "").Replace(name)
+}
+
 func (s *Server) isHidden(name string) bool {
-	lower := strings.ToLower(name)
+	lower := strings.ToLower(stripADS(name))
 	for _, h := range s.cfg.Hidden {
 		if ok, _ := filepath.Match(strings.ToLower(h), lower); ok {
 			return true
@@ -319,6 +329,11 @@ func (s *Server) apiExist(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
+	// 没有读权限的路径同样按"不存在"处理，否则就成了文件名探测接口
+	if s.maskOf(r, osPath)&PermR == 0 {
+		jsonErr(w, http.StatusNotFound, "not found")
+		return
+	}
 	if _, err := os.Stat(osPath); err != nil {
 		jsonErr(w, http.StatusNotFound, "not found")
 		return
@@ -428,7 +443,7 @@ func (s *Server) apiNewDir(w http.ResponseWriter, r *http.Request) {
 	r.ParseMultipartForm(4 << 20)
 	urlPath := normalizeURLPath(formVal(r, "filepath"))
 	osPath, ok := s.resolve(urlPath)
-	if !ok || urlPath == "/" || s.isDeniedPath(osPath) {
+	if !ok || urlPath == "/" || s.isDeniedPath(osPath) || !s.insideAnyRoot(osPath) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -457,7 +472,7 @@ func (s *Server) apiRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 保护对象既不能被移走（搬出保护范围），也不能被覆盖（把 ini 换成自己的）
-	if s.isDeniedPath(oldPath) || s.isDeniedPath(newPath) {
+	if s.isDeniedPath(oldPath) || s.isDeniedPath(newPath) || !s.insideAnyRoot(newPath) {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
 	}
@@ -529,7 +544,7 @@ func (s *Server) apiNewText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := filepath.Join(dirPath, title)
-	if s.isDeniedPath(target) {
+	if s.isDeniedPath(target) || !s.insideAnyRoot(target) {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
 	}
@@ -553,7 +568,7 @@ func (s *Server) apiUpdateText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := filepath.Join(dirPath, name)
-	if s.isDeniedPath(target) {
+	if s.isDeniedPath(target) || !s.insideAnyRoot(target) {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
 	}
@@ -610,8 +625,9 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		defer f.Close()
 		name := filepath.Base(hdr.Filename)
 		dst := filepath.Join(dirPath, name)
-		// 禁止用上传覆盖配置文件/保护名单，否则等于把管理员口令改掉
-		if s.isDeniedPath(dst) {
+		// 禁止用上传覆盖配置文件/保护名单，否则等于把管理员口令改掉；
+		// insideAnyRoot 兜住"共享目录里放个目录联接、往上写"的逃逸
+		if s.isDeniedPath(dst) || !s.insideAnyRoot(dst) {
 			jsonErr(w, http.StatusForbidden, "permission denied")
 			return
 		}
@@ -642,7 +658,7 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 			continue
 		}
 		dst := filepath.Join(dirPath, filepath.FromSlash(rel))
-		if s.isDeniedPath(dst) {
+		if s.isDeniedPath(dst) || !s.insideAnyRoot(dst) {
 			continue
 		}
 		os.MkdirAll(filepath.Dir(dst), 0o755)
@@ -699,7 +715,7 @@ func (s *Server) apiDownload(w http.ResponseWriter, r *http.Request, urlPath str
 	if !s.cfg.ImagePreview && isImageName(st.Name()) {
 		disp = "attachment"
 	}
-	w.Header().Set("Content-Disposition", disp+"; filename=\""+st.Name()+"\"")
+	w.Header().Set("Content-Disposition", disp+"; filename=\""+safeFilename(st.Name())+"\"")
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
@@ -731,7 +747,7 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 	}
 	name := filepath.Base(osPath) + ".zip"
 	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+safeFilename(name)+"\"")
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 	base := osPath
@@ -746,7 +762,18 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 			}
 			return nil
 		}
+		// 权限逐条校验：父目录可读不代表子目录里的东西可读
+		if s.maskOf(r, p)&PermR == 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if d.IsDir() {
+			return nil
+		}
+		// 指向共享目录之外的符号链接不打包，否则 zip 会把外部文件带出来
+		if !s.insideAnyRoot(p) {
 			return nil
 		}
 		rel, _ := filepath.Rel(base, p)
