@@ -5,7 +5,8 @@
 > 项目缩写：**mhfs**
 
 一个单文件、零依赖的 HTTP 文件共享服务器：把目录变成网页，支持上传、下载、在线文本、打包下载、账户权限与 WebDAV 入口。
-纯 Go 标准库实现，Windows 单 exe 运行。
+服务端只用 Go 标准库，前端只有三个自有文件（`app.css`、`app.js`、`favicon.svg`），不引任何第三方库。
+第三方来源说明见 [REFERENCES.md](REFERENCES.md)。Windows 单 exe 运行。
 
 ## 目录
 
@@ -19,7 +20,7 @@ mini-file/
 ├─ account.go           权限位（R/W/D）、路径解析、规则匹配
 ├─ auth.go              JWT（HS256）签发与校验
 ├─ api.go               全部 /mini-file/* 接口
-├─ asset/               前端资源（含自绘 logo）
+├─ asset/               前端资源（app.css / app.js / favicon.svg，均为本项目自有实现）
 ├─ web/index.html       页面模板
 ├─ build.ps1            编译脚本
 ├─ dist/                产物：mini-file.exe + mini-file.ini
@@ -88,17 +89,24 @@ pwsh -File .\build.ps1 -Arch 386    # 指定 windows/386
 启动即在终端进入 `mini-file>`，服务不中断：
 
 ```
-users             列出账户
+users             列出账户（含每个路径的单独规则）
 adduser           新增用户
-passwd [用户]     改密码（留空=免密）
+userset [用户] [权限] [路径]
+                  改权限：只给用户=改默认权限；再给路径=该目录单独设权限；
+                  userset bob unset D:\secret 删除该路径规则
+passwd [用户]     改密码（留空=免密，改完旧会话立即失效）
 deluser <用户>    删除用户
 anon              匿名策略：1 全权 / 2 只读 / 3 禁止
+                  （只改默认权限，已配的路径规则和密码保留）
 show              查看当前完整配置
 set               列出全部配置项及当前值
 set <键> <值>     修改配置项，如 set html.title 我的网盘
 save / quit       写回 ini / 停止服务
 port / restart    改端口 / 热重启
 ```
+
+网页端：可上传文件/目录、新建目录与文本、打包下载文件夹、按权限改名删除；
+`.txt` `.csv` `.md` 等文本文件（≤4 MB）可直接在浏览器里打开编辑并保存。
 
 ### 配置项
 
@@ -134,3 +142,5 @@ port / restart    改端口 / 热重启
 - 未配置任何账户（直接双击临时分享）：匿名全权。
 - 一旦设置了管理员账户，匿名自动降为**只读**——能看能下，不能上传、改名、删除。
 - 需要更细控制时显式写 `[guest] rule.default=...`，以它为准。
+- 覆盖是逐路径判断的：目录可写不代表里面的文件可写，上传同名文件、新建同名文本、改名覆盖目标都会再校验目标自身的规则，`rule.none` 的文件不会被同目录的上传/改名顶掉。
+- 删除目录只校验目录自身的 `d`，但会先扫一遍子项——里面若有被 `rule.none` 单独禁掉的文件，整目录删除会被拒绝。

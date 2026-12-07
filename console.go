@@ -88,6 +88,8 @@ func runConsole(s *Server, stop func()) {
 			c.cmdPasswd(f)
 		case "deluser", "del":
 			c.cmdDelUser(f)
+		case "userset", "chmod":
+			c.cmdUserSet(f)
 		case "anon", "guest":
 			c.cmdAnon()
 		case "show", "conf":
@@ -128,6 +130,7 @@ func (c *console) help() {
   ── 命令 ──
   users                 列出所有账户及权限
   adduser               新增用户（交互输入名字/密码/权限）
+  userset               修改已有用户的权限（默认 / 按路径）
   passwd [用户名]       修改密码；不带参数时先列账户再询问
   deluser <用户名>      删除用户
   anon                  设置匿名访问：免密全权 / 只读 / 禁止
@@ -159,10 +162,11 @@ func (c *console) cmdUsers() {
 	c.s.cfg.mu.RLock()
 	defer c.s.cfg.mu.RUnlock()
 	if len(c.s.cfg.Order) == 0 {
-		fmt.Println("  （没有任何账户，匿名用户拥有全部权限）")
+		fmt.Println("  （没有任何账户：匿名用户只读；未配置任何账户时为全权，见权限模型）")
 		return
 	}
 	fmt.Printf("  %-16s %-10s %s\n", "用户名", "密码", "默认权限")
+	var paths [][3]string
 	for _, name := range c.s.cfg.Order {
 		a := c.s.cfg.Accounts[name]
 		if a == nil {
@@ -172,7 +176,23 @@ func (c *console) cmdUsers() {
 		if a.Password != "" {
 			pwd = "********"
 		}
-		fmt.Printf("  %-16s %-10s %s\n", a.Name, pwd, strings.Join(a.Rules["default"], "|"))
+		def := strings.Join(a.Rules["default"], "|")
+		if def == "" {
+			def = "（未设置）"
+		}
+		fmt.Printf("  %-16s %-10s %s\n", a.Name, pwd, def)
+		// 逐个路径的规则单列出来，否则"以为限制了、其实没写对"看不出来
+		for _, rk := range []string{"none", "r", "w", "d"} {
+			for _, p := range a.Rules[rk] {
+				paths = append(paths, [3]string{a.Name, rk, p})
+			}
+		}
+	}
+	if len(paths) > 0 {
+		fmt.Println("  ---- 路径规则（最长前缀优先）----")
+		for _, x := range paths {
+			fmt.Printf("  %-16s %-6s %s\n", x[0], x[1], x[2])
+		}
 	}
 }
 
@@ -210,12 +230,14 @@ func (c *console) cmdAddUser(first bool) {
 
 	rule := "d"
 	if !first {
-		fmt.Println("  权限可选: r=只读  w=可写  d=可删除  rw / rwd 组合")
+		fmt.Println("  权限可选: none=无权限  r=只读  w=可写  d=可删除  rw / rwd 组合")
 		rule = ask(c.r, "  默认权限", "d")
+		// 写错就取消创建：原来回落成 d 等于"填错反而给了最高权限"
 		if !validRule(rule) {
-			fmt.Println("  权限写法不合法，已按 d 处理")
-			rule = "d"
+			fmt.Printf("  权限写法不合法: %q，已取消创建（可用 userset %s d 之后补）\n", rule, name)
+			return
 		}
+		rule = normalizeRule(rule)
 	}
 
 	c.s.cfg.mu.Lock()
@@ -235,12 +257,24 @@ func validRule(s string) bool {
 	if s == "" {
 		return false
 	}
+	if s == "none" || s == "n" {
+		return true
+	}
 	for _, ch := range s {
 		if !strings.ContainsRune("rwd", ch) {
 			return false
 		}
 	}
 	return true
+}
+
+// normalizeRule 把简写统一成 ini 里认的名字，"n" 不归一化会写成 rule.n 而永不生效
+func normalizeRule(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "n" {
+		return "none"
+	}
+	return s
 }
 
 func (c *console) cmdPasswd(f []string) {
@@ -272,9 +306,14 @@ func (c *console) cmdPasswd(f []string) {
 	}
 	c.s.cfg.mu.Lock()
 	a.Password = pwd
+	a.Ver++ // 旧会话（已下发的 JWT）立即失效
+	defRule := strings.Join(a.Rules["default"], "|")
 	c.s.cfg.mu.Unlock()
 	if pwd == "" {
 		fmt.Printf("  ✓ 用户 %s 已改为免密登录\n", name)
+		if !strings.EqualFold(name, "guest") {
+			fmt.Printf("  [警告] %s 现在任何人输入用户名即可登录（权限 %s），别给它写/删权限\n", name, defRule)
+		}
 	} else {
 		fmt.Printf("  ✓ 用户 %s 密码已更新\n", name)
 	}
@@ -307,37 +346,161 @@ func (c *console) cmdDelUser(f []string) {
 	c.cmdSave()
 }
 
+// cmdUserSet 修改已有账户的权限：默认权限，或某个路径上的单独规则
+func (c *console) cmdUserSet(f []string) {
+	cfg := c.s.cfg
+	if len(f) < 2 {
+		c.cmdUsers()
+		fmt.Print(`
+  用法:
+    userset <用户> <权限>            修改默认权限，如 userset bob rw
+    userset <用户> <权限> <路径>     给某个目录单独设权限，如 userset bob none D:\secret
+    userset <用户> unset <路径>      删除该路径上的单独规则
+  权限: r=只读 w=可写 d=可删除，可组合 rw / rwd；none=无权限
+`)
+		return
+	}
+	name := f[1]
+	cfg.mu.RLock()
+	acc, ok := cfg.lookupAccountLocked(name)
+	cfg.mu.RUnlock()
+	if !ok || acc == nil {
+		fmt.Printf("  用户 %s 不存在（users 查看）\n", name)
+		return
+	}
+
+	if len(f) >= 4 && strings.EqualFold(f[2], "unset") {
+		p := strings.Join(f[3:], " ")
+		cfg.mu.Lock()
+		n := removeRulePath(acc, p)
+		cfg.mu.Unlock()
+		if n == 0 {
+			fmt.Printf("  该路径上没有单独规则: %s\n", p)
+			return
+		}
+		fmt.Printf("  ✓ 已删除 %s 在 %s 上的规则\n", acc.Name, p)
+		c.cmdSave()
+		return
+	}
+
+	if len(f) < 3 {
+		c.cmdUserSet(nil)
+		return
+	}
+	rule := strings.ToLower(strings.TrimSpace(f[2]))
+	if rule != "none" && !validRule(rule) {
+		fmt.Printf("  权限写法不合法: %s（r / w / d 可组合，或 none）\n", rule)
+		return
+	}
+	rule = normalizeRule(rule)
+	if len(f) == 3 {
+		cfg.mu.Lock()
+		acc.Rules["default"] = []string{rule}
+		cfg.mu.Unlock()
+		fmt.Printf("  ✓ %s 的默认权限改为 %s\n", acc.Name, rule)
+		c.cmdSave()
+		return
+	}
+	p := strings.TrimRight(strings.Join(f[3:], " "), `\/`)
+	if p == "" {
+		fmt.Println("  路径不能为空")
+		return
+	}
+	if !filepath.IsAbs(p) {
+		fmt.Printf("  ✗ 规则路径必须是绝对路径（%q 不合法），否则不会生效\n", p)
+		return
+	}
+	cfg.mu.Lock()
+	removeRulePath(acc, p) // 同一路径只保留一条规则，避免多键互相打架
+	acc.Rules[rule] = append(acc.Rules[rule], p)
+	cfg.mu.Unlock()
+	fmt.Printf("  ✓ %s 在 %s 上的权限设为 %s\n", acc.Name, p, rule)
+	c.cmdSave()
+}
+
+// removeRulePath 删掉某路径在所有 rule.* 下的记录，返回删除条数
+func removeRulePath(acc *Account, p string) int {
+	target := strings.ToLower(strings.TrimRight(p, `\/`))
+	if target == "" {
+		return 0
+	}
+	n := 0
+	for k, list := range acc.Rules {
+		if k == "default" {
+			continue
+		}
+		keep := make([]string, 0, len(list))
+		for _, x := range list {
+			if strings.ToLower(strings.TrimRight(x, `\/`)) == target {
+				n++
+				continue
+			}
+			keep = append(keep, x)
+		}
+		if len(keep) == 0 {
+			delete(acc.Rules, k)
+		} else {
+			acc.Rules[k] = keep
+		}
+	}
+	return n
+}
+
 // cmdAnon 设置匿名（guest）访问策略
+// 只改 rule.default，不动已配的路径规则和密码——原来整个重建 Account，
+// 会把 userset guest ... 配好的分目录权限和 guest 密码一起冲掉
 func (c *console) cmdAnon() {
 	fmt.Println("  匿名访问策略：")
 	fmt.Println("    1) 免密全权（任何人可读写删除）")
 	fmt.Println("    2) 只读（可看可下载，不能改）")
 	fmt.Println("    3) 禁止匿名（必须登录）")
 	sel := ask(c.r, "  选择", "2")
-	c.s.cfg.mu.Lock()
+	rule := "none" // 3) 及任何其他输入都按"禁止匿名"
 	switch sel {
 	case "1":
-		c.s.cfg.Accounts["guest"] = &Account{Name: "guest", Password: "", Rules: map[string][]string{"default": {"rwd"}}}
-		if !contains(c.s.cfg.Order, "guest") {
-			c.s.cfg.Order = append(c.s.cfg.Order, "guest")
-		}
-		fmt.Println("  ✓ 匿名访问：免密全权")
+		rule = "rwd"
 	case "2":
-		c.s.cfg.Accounts["guest"] = &Account{Name: "guest", Password: "", Rules: map[string][]string{"default": {"r"}}}
-		if !contains(c.s.cfg.Order, "guest") {
-			c.s.cfg.Order = append(c.s.cfg.Order, "guest")
+		rule = "r"
+	}
+
+	c.s.cfg.mu.Lock()
+	// 复用已有的 guest 段（含大小写变体），没有才新建
+	key := "guest"
+	var acc *Account
+	for k := range c.s.cfg.Accounts {
+		if strings.EqualFold(k, "guest") {
+			key, acc = k, c.s.cfg.Accounts[k]
+			break
 		}
+	}
+	if acc == nil {
+		acc = &Account{Name: "guest", Rules: map[string][]string{}}
+		c.s.cfg.Accounts[key] = acc
+		c.s.cfg.Order = append(c.s.cfg.Order, key)
+	}
+	if acc.Rules == nil {
+		acc.Rules = map[string][]string{}
+	}
+	kept := 0
+	for k := range acc.Rules {
+		if k != "default" {
+			kept++
+		}
+	}
+	acc.Rules["default"] = []string{rule}
+	c.s.cfg.mu.Unlock()
+
+	switch rule {
+	case "rwd":
+		fmt.Println("  ✓ 匿名访问：免密全权")
+	case "r":
 		fmt.Println("  ✓ 匿名访问：只读")
 	default:
-		// 保留 guest 账户但把权限置为 none：这样匿名访问会被判定为无权限，
-		// 而不是落到"没有 guest 段"的默认策略上
-		c.s.cfg.Accounts["guest"] = &Account{Name: "guest", Password: "", Rules: map[string][]string{"default": {"none"}}}
-		if !contains(c.s.cfg.Order, "guest") {
-			c.s.cfg.Order = append(c.s.cfg.Order, "guest")
-		}
 		fmt.Println("  ✓ 已禁止匿名访问（未登录只能看到登录框，所有接口 403）")
 	}
-	c.s.cfg.mu.Unlock()
+	if kept > 0 {
+		fmt.Printf("  已保留原有的 %d 组路径规则（users 可查看）\n", kept)
+	}
 	c.cmdSave()
 }
 

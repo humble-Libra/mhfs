@@ -21,17 +21,14 @@ var jwtSecret = func() []byte {
 type jwtClaims struct {
 	Acc string `json:"acc"`
 	Exp int64  `json:"exp"`
+	Ver int    `json:"v,omitempty"`
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 
-func signJWT(acc string) string {
-	return signJWTExp(acc, time.Now().Add(time.Duration(defaultConfig().SessionTimeout)*time.Minute))
-}
-
-func signJWTExp(acc string, exp time.Time) string {
+func signJWTExp(acc string, ver int, exp time.Time) string {
 	header := b64([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	claims := jwtClaims{Acc: acc, Exp: exp.Unix()}
+	claims := jwtClaims{Acc: acc, Exp: exp.Unix(), Ver: ver}
 	cb, _ := json.Marshal(claims)
 	payload := b64(cb)
 	mac := hmac.New(sha256.New, jwtSecret)
@@ -39,29 +36,30 @@ func signJWTExp(acc string, exp time.Time) string {
 	return header + "." + payload + "." + b64(mac.Sum(nil))
 }
 
-func verifyJWT(tok string) (string, bool) {
+// verifyJWT 返回账户名、密码版本与是否有效；版本由调用方与账户当前值比对
+func verifyJWT(tok string) (string, int, bool) {
 	parts := strings.Split(tok, ".")
 	if len(parts) != 3 {
-		return "", false
+		return "", 0, false
 	}
 	mac := hmac.New(sha256.New, jwtSecret)
 	mac.Write([]byte(parts[0] + "." + parts[1]))
 	want := b64(mac.Sum(nil))
 	if subtle.ConstantTimeCompare([]byte(want), []byte(parts[2])) != 1 {
-		return "", false
+		return "", 0, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", false
+		return "", 0, false
 	}
 	var c jwtClaims
 	if json.Unmarshal(raw, &c) != nil {
-		return "", false
+		return "", 0, false
 	}
 	if c.Exp > 0 && time.Now().Unix() > c.Exp {
-		return "", false
+		return "", 0, false
 	}
-	return c.Acc, true
+	return c.Acc, c.Ver, true
 }
 
 func safeEqual(a, b string) bool {

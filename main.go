@@ -209,6 +209,8 @@ func main() {
 
 	printBanner(cfg)
 	warnRulePaths(cfg)
+	warnWeakAccounts(cfg)
+	warnAllow(cfg)
 	warnIfConfExposed(s)
 
 	sub, err := fs.Sub(assetFS, "asset")
@@ -326,6 +328,54 @@ func warnRulePaths(cfg *Config) {
 	fmt.Println()
 }
 
+// warnWeakAccounts 空密码账户能被任何人以该用户名直接登录，启动时点明
+func warnWeakAccounts(cfg *Config) {
+	var open []string
+	cfg.mu.RLock()
+	for name, a := range cfg.Accounts {
+		if a == nil || strings.EqualFold(name, "guest") {
+			continue
+		}
+		if a.Password == "" {
+			open = append(open, a.Name+"("+strings.Join(a.Rules["default"], "|")+")")
+		}
+	}
+	cfg.mu.RUnlock()
+	for _, x := range open {
+		fmt.Printf("   [警告] 账户 %s 没有密码，任何人都能直接登录；用 passwd 设置密码\n", x)
+	}
+	if len(open) > 0 {
+		fmt.Println()
+	}
+}
+
+// warnAllow allow 名单里写了但解析不出来的项会让所有请求被拒，必须先说清楚
+func warnAllow(cfg *Config) {
+	if len(cfg.Allow) == 0 {
+		return
+	}
+	valid := 0
+	for _, a := range cfg.Allow {
+		if strings.Contains(a, "/") {
+			if _, _, err := net.ParseCIDR(a); err == nil {
+				valid++
+			} else {
+				fmt.Printf("   [警告] allow 里的 %q 不是合法网段，已忽略\n", a)
+			}
+			continue
+		}
+		if net.ParseIP(a) != nil {
+			valid++
+		} else {
+			fmt.Printf("   [警告] allow 里的 %q 不是合法 IP，已忽略\n", a)
+		}
+	}
+	if valid == 0 {
+		fmt.Println("   [警告] allow 名单里没有任何有效 IP，所有请求都会被拒绝（403）")
+	}
+	fmt.Println()
+}
+
 func firstOr(a []string, def string) string {
 	if len(a) > 0 {
 		return a[0]
@@ -364,7 +414,7 @@ func (s *Server) secureHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "+
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
 				"img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'")
 		if strings.HasPrefix(r.URL.Path, "/mini-file/") {
 			h.Set("Cache-Control", "no-store")
@@ -428,9 +478,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	s.tpl.ExecuteTemplate(w, "index.html", map[string]interface{}{
-		"Title":   s.cfg.HTMLTitle,
-		"Notice":  s.cfg.HTMLNotice,
-		"Version": version,
+		"Title":     s.cfg.HTMLTitle,
+		"Notice":    s.cfg.HTMLNotice,
+		"Version":   version,
+		"FolderZip": strings.EqualFold(s.cfg.FolderDownload, "enable"),
+		"MaxUpload": s.cfg.MaxUpload, // MB，0 表示不限制
 	})
 }
 

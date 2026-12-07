@@ -11,6 +11,7 @@
 ## 代码来源
 
 - **Go 内核**（`main.go`、`api.go`、`config.go`、`account.go`、`auth.go`、`console.go`、`confkeys.go`、`protect.go`）为参考上游行为**自行重写**的实现，不包含上游二进制，也未反编译复用其源码。
+- **前端**（`asset/app.css`、`asset/app.js`、`asset/favicon.svg`、`web/index.html`）全部为本项目自有实现，不含上游 chfs 的前端文件，也不再随包分发 jQuery、Bootstrap 等第三方库；来源与替换明细见 [REFERENCES.md](REFERENCES.md)。
 - `reverse/` 目录为本地分析脚本，`dump_*.txt` 等二进制导出数据不入库。
 
 ## 许可

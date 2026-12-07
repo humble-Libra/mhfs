@@ -96,6 +96,17 @@ func (c *Config) maskForLocked(acc *Account, osPath string) PermMask {
 // 旧 JWT 里的名字就落在这里，调用方必须按无权限处理。
 // 注意它不能和 "匿名且未配置 [guest]" 混为一谈，后者要按默认策略处理
 // （已配置管理员时只读），否则 [Guest] 这类大小写笔误会把匿名用户的权限从 none 抬上去。
+// findNameFold 按大小写不敏感找已存在的段名，返回第一个命中的原名。
+// 只在 loadConfig（单线程）里用，不加锁。
+func (c *Config) findNameFold(name string) (string, bool) {
+	for k := range c.Accounts {
+		if strings.EqualFold(k, name) {
+			return k, true
+		}
+	}
+	return "", false
+}
+
 func (c *Config) findAccount(name string) (*Account, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -160,6 +171,39 @@ func (c *Config) hasUserAccountsLocked() bool {
 		}
 	}
 	return false
+}
+
+// explicitNoneLocked 该路径当前生效的规则是不是 rule.none（只看显式规则）
+// 用于删除目录前判断"里面有没有被单独禁掉的子项"；
+// default=none 不算，否则每次删整个共享目录都会被拦
+func (c *Config) explicitNoneLocked(acc *Account, osPath string) bool {
+	if acc == nil {
+		return false
+	}
+	lp := strings.ToLower(osPath)
+	best := 0
+	key := ""
+	for _, k := range []string{"none", "r", "w", "d"} {
+		for _, dir := range acc.Rules[k] {
+			d := strings.ToLower(strings.TrimRight(dir, `\/`))
+			if d == "" {
+				continue
+			}
+			if lp == d || strings.HasPrefix(lp, d+`\`) || strings.HasPrefix(lp, d+`/`) {
+				if len(d) > best {
+					best = len(d)
+					key = k
+				}
+			}
+		}
+	}
+	return key == "none"
+}
+
+func (c *Config) explicitNone(acc *Account, osPath string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.explicitNoneLocked(acc, osPath)
 }
 
 // insideRoot 防止符号链接/目录联接把真实路径指到共享目录之外

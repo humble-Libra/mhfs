@@ -13,6 +13,9 @@ type Account struct {
 	Name     string
 	Password string
 	Rules    map[string][]string // default / none / r / w / d
+	// Ver 密码版本：改一次密码就 +1，签出的 JWT 里带着它，
+	// 对不上即视为失效——否则改完密码，旧 cookie 还能用到过期
+	Ver int
 }
 
 // Config 汇总命令行与 ini 配置（可由管理控制台并发修改，读取需持锁）
@@ -86,6 +89,7 @@ func loadConfig(path string, cfg *Config) error {
 	}
 	txt := strings.TrimPrefix(string(raw), "\ufeff")
 	section := ""
+	skipSection := false
 	for _, line := range strings.Split(txt, "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
@@ -93,7 +97,15 @@ func loadConfig(path string, cfg *Config) error {
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section = strings.TrimSpace(line[1 : len(line)-1])
+			skipSection = false
 			if _, ok := cfg.Accounts[section]; !ok {
+				// [guest] 和 [Guest] 并存时，后者整体忽略：原来两个都建进 map，
+				// 匿名命中了哪个取决于遍历顺序，等于规则随机
+				if prev, dup := cfg.findNameFold(section); dup {
+					fmt.Printf("[警告] 账户段 [%s] 与已出现的 [%s] 重名（仅大小写不同），后者整段忽略\n", section, prev)
+					skipSection = true
+					continue
+				}
 				cfg.Accounts[section] = &Account{Name: section, Rules: map[string][]string{}}
 				cfg.Order = append(cfg.Order, section)
 			}
@@ -112,6 +124,10 @@ func loadConfig(path string, cfg *Config) error {
 			if b, err := parseSwitch(val); err == nil {
 				cfg.ExposeINI = b
 			}
+			continue
+		}
+
+		if skipSection {
 			continue
 		}
 

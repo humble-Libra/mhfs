@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -45,23 +47,38 @@ func jsonOK(w http.ResponseWriter, code int, v interface{}) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func currentUser(r *http.Request) string {
+func currentUser(r *http.Request) (string, int) {
 	c, err := r.Cookie("JWT")
 	if err != nil {
-		return ""
+		return "", 0
 	}
-	if acc, ok := verifyJWT(c.Value); ok {
-		return acc
+	if acc, ver, ok := verifyJWT(c.Value); ok {
+		return acc, ver
 	}
-	return ""
+	return "", 0
+}
+
+// userName 只取名字（日志用），不关心密码版本
+func userName(r *http.Request) string {
+	n, _ := currentUser(r)
+	return n
 }
 
 func (s *Server) maskOf(r *http.Request, osPath string) PermMask {
-	user := currentUser(r)
+	user, ver := currentUser(r)
+	if user == "" {
+		// 匿名：没有 JWT，套用 [guest] 规则或匿名默认策略
+		acc, _ := s.cfg.findAccount("")
+		return s.cfg.maskFor(acc, osPath)
+	}
 	acc, ok := s.cfg.findAccount(user)
-	if !ok {
+	if !ok || acc == nil {
 		// 具名账户已不存在（被删除或改名）：旧 JWT 立即失去全部权限，
 		// 不能因为查不到就退化成匿名全权
+		return 0
+	}
+	// 改过密码的旧 token 一并作废
+	if acc.Ver != ver {
 		return 0
 	}
 	return s.cfg.maskFor(acc, osPath)
@@ -90,44 +107,127 @@ func normalizeURLPath(p string) string {
 	return p
 }
 
+// iconFor 返回图标名（前端用自绘 SVG 符号渲染），不是文件路径
 func iconFor(name string, dir bool) string {
 	if dir {
-		return "asset/icons/folder.svg"
+		return "folder"
 	}
 	ext := strings.ToLower(path.Ext(name))
 	switch ext {
-	case ".txt", ".log", ".md", ".ini", ".conf":
-		return "asset/icons/txt.svg"
+	case ".txt", ".log", ".md", ".ini", ".conf", ".nfo":
+		return "doc"
 	case ".pdf":
-		return "asset/icons/pdf.svg"
-	case ".doc", ".docx":
-		return "asset/icons/word.svg"
-	case ".xls", ".xlsx", ".csv":
-		return "asset/icons/excel.svg"
-	case ".ppt", ".pptx":
-		return "asset/icons/ppt.svg"
-	case ".rar", ".zip", ".7z", ".tar", ".gz":
-		return "asset/icons/rar.svg"
-	case ".xml", ".json", ".html", ".htm":
-		return "asset/icons/xml.svg"
-	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg":
-		return "asset/icons/image.svg"
-	case ".mp3", ".wav", ".flac", ".aac", ".m4a":
-		return "asset/icons/audio.svg"
-	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv":
-		return "asset/icons/video.svg"
-	case ".exe":
-		return "asset/icons/exe.png"
-	case ".dll":
-		return "asset/icons/dll.png"
+		return "pdf"
+	case ".doc", ".docx", ".rtf", ".odt":
+		return "doc"
+	case ".xls", ".xlsx", ".csv", ".tsv", ".ods":
+		return "sheet"
+	case ".ppt", ".pptx", ".odp":
+		return "slide"
+	case ".rar", ".zip", ".7z", ".tar", ".gz", ".bz2", ".xz":
+		return "archive"
+	case ".xml", ".json", ".html", ".htm", ".js", ".css", ".go", ".py", ".c", ".h",
+		".cpp", ".java", ".sh", ".bat", ".ps1", ".sql", ".yml", ".yaml", ".toml":
+		return "code"
+	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico":
+		return "image"
+	case ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg":
+		return "audio"
+	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm":
+		return "video"
+	case ".exe", ".dll", ".so", ".bin", ".iso", ".msi":
+		return "binary"
 	}
-	return "asset/icons/unknown.svg"
+	return "file"
 }
 
 // isImageName 判断是否可内联预览的图片
 func isImageName(name string) bool {
 	switch strings.ToLower(path.Ext(name)) {
 	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico":
+		return true
+	}
+	return false
+}
+
+// textTypes 这些扩展名一律按纯文本返回：
+// 一是 web 编辑器要能读到内容（它只处理 text/*），
+// 二是避免上传的 html/svg 在本站域名下直接渲染成页面执行脚本
+var textTypes = map[string]bool{
+	".txt": true, ".log": true, ".md": true, ".markdown": true, ".csv": true, ".tsv": true,
+	".ini": true, ".conf": true, ".cfg": true, ".json": true, ".yml": true, ".yaml": true,
+	".toml": true, ".xml": true, ".html": true, ".htm": true, ".shtml": true, ".xhtml": true,
+	".css": true, ".js": true, ".svg": true, ".sql": true, ".sh": true, ".bat": true,
+	".go": true, ".py": true, ".c": true, ".h": true, ".java": true, ".php": true,
+}
+
+// hasBadSegment 上传时的多级相对路径里，任一段不合法就整条丢弃
+func hasBadSegment(rel string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" {
+			continue
+		}
+		if badName(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// accountOf 当前请求对应的账户；匿名时返回 nil（可能为 nil，也可能是 guest）
+func (s *Server) accountOf(r *http.Request) (*Account, bool) {
+	user, ver := currentUser(r)
+	acc, ok := s.cfg.findAccount(user)
+	if !ok || acc == nil {
+		return nil, false
+	}
+	if user != "" && acc.Ver != ver {
+		return nil, false
+	}
+	return acc, true
+}
+
+// firstNoneChild 找出目录里第一个被 rule.none 显式保护的子项。
+// 删目录只看自身 D 的话，子项上的 rule.none 形同虚设，这里补一道。
+func (s *Server) firstNoneChild(r *http.Request, dir string) (string, bool) {
+	acc, ok := s.accountOf(r)
+	if !ok {
+		return "", false
+	}
+	var (
+		found string
+		count int
+		stop  = errors.New("stop")
+	)
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || found != "" {
+			return nil
+		}
+		if p == dir {
+			return nil
+		}
+		count++
+		// 超大树不逐个判，避免删一个目录先扫几十万文件
+		if count > 20000 {
+			return stop
+		}
+		if s.cfg.explicitNone(acc, p) {
+			found = p
+			return stop
+		}
+		return nil
+	})
+	return found, found != ""
+}
+
+// badName 文件名/相对路径里不允许出现的写法：路径分隔符、. / ..、
+// 以及 Windows 下的冒号（会被解释成 NTFS 数据流）
+func badName(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return true
+	}
+	if runtime.GOOS == "windows" && strings.ContainsRune(name, ':') {
 		return true
 	}
 	return false
@@ -407,7 +507,7 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		http.SetCookie(w, &http.Cookie{Name: "JWT", Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
 		http.SetCookie(w, &http.Cookie{Name: "user", Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode})
-		s.opsLog(r, currentUser(r), "logout", "")
+		s.opsLog(r, userName(r), "logout", "")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -420,10 +520,26 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
-	user := formVal(r, "user")
+	user := strings.TrimSpace(formVal(r, "user"))
 	pwd := formVal(r, "pwd")
-	acc, ok := s.cfg.Accounts[user]
-	if !ok || acc.Password == "" || !safeEqual(acc.Password, pwd) {
+	acc, found := s.cfg.findAccount(user)
+	// 匿名（user 为空）与"账户已不存在"都不允许走登录接口；
+	// 查找本身大小写不敏感，登录时写 Admin / admin 都行
+	if user == "" || !found || acc == nil {
+		s.guard.fail(host)
+		s.opsLog(r, user, "login failed", "")
+		jsonErr(w, http.StatusNotFound, "user or password invalid")
+		return
+	}
+	// 免密账户（console 里"留空表示免密"）允许空密码登录，
+	// 这也是 web 端不再对空密码直接拦下的原因
+	if acc.Password != "" && !safeEqual(acc.Password, pwd) {
+		s.guard.fail(host)
+		s.opsLog(r, user, "login failed", "")
+		jsonErr(w, http.StatusNotFound, "user or password invalid")
+		return
+	}
+	if acc.Password == "" && pwd != "" {
 		s.guard.fail(host)
 		s.opsLog(r, user, "login failed", "")
 		jsonErr(w, http.StatusNotFound, "user or password invalid")
@@ -431,10 +547,12 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.guard.reset(host)
 	exp := time.Now().Add(time.Duration(s.cfg.SessionTimeout) * time.Minute)
-	tok := signJWTExp(user, exp)
-	http.SetCookie(w, &http.Cookie{Name: "JWT", Value: tok, Path: "/", Expires: exp, HttpOnly: true, SameSite: http.SameSiteLaxMode})
-	http.SetCookie(w, &http.Cookie{Name: "user", Value: user, Path: "/", Expires: exp, SameSite: http.SameSiteLaxMode})
-	s.opsLog(r, user, "login", "")
+	// JWT 里存账户的规范名，避免 Admin/admin 混用后对不上
+	tok := signJWTExp(acc.Name, acc.Ver, exp)
+	secure := s.cfg.SSLCert != "" && s.cfg.SSLKey != ""
+	http.SetCookie(w, &http.Cookie{Name: "JWT", Value: tok, Path: "/", Expires: exp, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: "user", Value: acc.Name, Path: "/", Expires: exp, Secure: secure, SameSite: http.SameSiteLaxMode})
+	s.opsLog(r, acc.Name, "login", "")
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -456,7 +574,7 @@ func (s *Server) apiNewDir(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	s.opsLog(r, currentUser(r), "created directory", urlPath)
+	s.opsLog(r, userName(r), "created directory", urlPath)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -480,17 +598,40 @@ func (s *Server) apiRename(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
 	}
+	// 目标已存在时，覆盖它还要能写它——否则可以把别人只读的文件顶掉
+	if _, err := os.Stat(newPath); err == nil && s.maskOf(r, newPath)&PermW == 0 {
+		jsonErr(w, http.StatusForbidden, "permission denied")
+		return
+	}
 	if err := os.Rename(oldPath, newPath); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	s.opsLog(r, currentUser(r), "renamed", oldURL+" -> "+newURL)
+	s.opsLog(r, userName(r), "renamed", oldURL+" -> "+newURL)
 	w.WriteHeader(http.StatusOK)
+}
+
+// parseFormAny 解析表单参数。net/http 只为 POST/PUT/PATCH 读请求体，
+// DELETE 带 multipart 体（前端删文件就是这么发的）时要自己读一遍，
+// 否则参数永远为空，删除接口一律 400。
+func parseFormAny(r *http.Request, maxMemory int64) {
+	if r.MultipartForm != nil {
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if mr, err := r.MultipartReader(); err == nil {
+			if f, err := mr.ReadForm(maxMemory); err == nil {
+				r.MultipartForm = f
+				return
+			}
+		}
+	}
+	r.ParseMultipartForm(maxMemory)
 }
 
 // DELETE /mini-file/rmfiles  参数 filepath
 func (s *Server) apiRemove(w http.ResponseWriter, r *http.Request) {
-	r.ParseMultipartForm(4 << 20)
+	parseFormAny(r, 4<<20)
 	if s.cfg.FileRemove == 0 {
 		jsonErr(w, http.StatusForbidden, "remove disabled")
 		return
@@ -520,11 +661,18 @@ func (s *Server) apiRemove(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
 	}
+	// 目录里如果有被 rule.none 单独禁掉的子项，整目录删会连带删掉它们
+	if st, err := os.Stat(osPath); err == nil && st.IsDir() {
+		if p, blocked := s.firstNoneChild(r, osPath); blocked {
+			jsonErr(w, http.StatusForbidden, "permission denied: "+p)
+			return
+		}
+	}
 	if err := os.RemoveAll(osPath); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	s.opsLog(r, currentUser(r), "removed", urlPath)
+	s.opsLog(r, userName(r), "removed", urlPath)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -535,7 +683,7 @@ func (s *Server) apiNewText(w http.ResponseWriter, r *http.Request) {
 	title := strings.TrimSpace(formVal(r, "title"))
 	text := formVal(r, "text")
 	dirPath, ok := s.resolve(dirURL)
-	if !ok || title == "" || strings.ContainsAny(title, `/\`) {
+	if !ok || badName(title) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -548,11 +696,17 @@ func (s *Server) apiNewText(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusForbidden, "permission denied")
 		return
 	}
+	// 目录可写不等于这个文件名可写：目标自身的规则同样要满足，
+	// 否则同名上传能覆盖被 rule.none / rule.r 保护的文件
+	if s.maskOf(r, target)&PermW == 0 {
+		jsonErr(w, http.StatusForbidden, "permission denied")
+		return
+	}
 	if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
 		jsonErr(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	s.opsLog(r, currentUser(r), "create a text file:'"+title+"'", dirURL)
+	s.opsLog(r, userName(r), "create a text file:'"+title+"'", dirURL)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -563,7 +717,7 @@ func (s *Server) apiUpdateText(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(formVal(r, "filename"))
 	text := formVal(r, "text")
 	dirPath, ok := s.resolve(dirURL)
-	if !ok || name == "" || strings.ContainsAny(name, `/\`) {
+	if !ok || badName(name) {
 		jsonErr(w, http.StatusBadRequest, "invalid parameter")
 		return
 	}
@@ -580,7 +734,7 @@ func (s *Server) apiUpdateText(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, http.StatusInternalServerError, "internal server error")
 		return
 	}
-	s.opsLog(r, currentUser(r), "updated a text file:'"+name+"'", dirURL)
+	s.opsLog(r, userName(r), "updated a text file:'"+name+"'", dirURL)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -624,10 +778,14 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		}
 		defer f.Close()
 		name := filepath.Base(hdr.Filename)
+		if badName(name) {
+			jsonErr(w, http.StatusBadRequest, "invalid parameter")
+			return
+		}
 		dst := filepath.Join(dirPath, name)
 		// 禁止用上传覆盖配置文件/保护名单，否则等于把管理员口令改掉；
 		// insideAnyRoot 兜住"共享目录里放个目录联接、往上写"的逃逸
-		if s.isDeniedPath(dst) || !s.insideAnyRoot(dst) {
+		if s.isDeniedPath(dst) || !s.insideAnyRoot(dst) || s.maskOf(r, dst)&PermW == 0 {
 			jsonErr(w, http.StatusForbidden, "permission denied")
 			return
 		}
@@ -638,7 +796,7 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		}
 		io.Copy(out, f)
 		out.Close()
-		s.opsLog(r, currentUser(r), "uploaded", name)
+		s.opsLog(r, userName(r), "uploaded", name)
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
@@ -654,11 +812,11 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 			rel = fh.Filename
 		}
 		rel = strings.TrimPrefix(filepath.ToSlash(rel), "/")
-		if strings.Contains(rel, "..") {
+		if strings.Contains(rel, "..") || hasBadSegment(rel) {
 			continue
 		}
 		dst := filepath.Join(dirPath, filepath.FromSlash(rel))
-		if s.isDeniedPath(dst) || !s.insideAnyRoot(dst) {
+		if s.isDeniedPath(dst) || !s.insideAnyRoot(dst) || s.maskOf(r, dst)&PermW == 0 {
 			continue
 		}
 		os.MkdirAll(filepath.Dir(dst), 0o755)
@@ -673,7 +831,7 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		}
 		in.Close()
 	}
-	s.opsLog(r, currentUser(r), "uploaded", folder)
+	s.opsLog(r, userName(r), "uploaded", folder)
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -709,11 +867,15 @@ func (s *Server) apiDownload(w http.ResponseWriter, r *http.Request, urlPath str
 		return
 	}
 	defer f.Close()
-	s.opsLog(r, currentUser(r), "download", urlPath)
+	s.opsLog(r, userName(r), "download", urlPath)
 	// image.preview=false 时图片不再内联打开，改为直接下载
 	disp := "inline"
 	if !s.cfg.ImagePreview && isImageName(st.Name()) {
 		disp = "attachment"
+	}
+	// 文本类文件显式给 charset，web 编辑器靠 Content-Type 判断能否编辑
+	if textTypes[strings.ToLower(path.Ext(st.Name()))] {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	w.Header().Set("Content-Disposition", disp+"; filename=\""+safeFilename(st.Name())+"\"")
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
@@ -789,5 +951,5 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 		f.Close()
 		return nil
 	})
-	s.opsLog(r, currentUser(r), "downloaded", urlPath)
+	s.opsLog(r, userName(r), "downloaded", urlPath)
 }
