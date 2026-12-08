@@ -3,7 +3,7 @@
 > **关于本项目**：独立实现的轻量文件共享服务器，接口与配置参考了 [chfs](https://github.com/isorchard/chfs)；
 > 源码以 MIT 许可证发布，详见 [NOTICE.md](NOTICE.md)。缩写 **mhfs**。
 
-一个单文件、零依赖的 HTTP 文件共享服务器：把目录变成网页，支持上传、下载、在线文本、打包下载、账户权限与 WebDAV 入口。
+一个单文件、零依赖的 HTTP 文件共享服务器：把目录变成网页，支持上传、下载、在线文本、打包下载、账户权限与 WebDAV。
 服务端只用 Go 标准库，前端只有三个自有文件（`app.css`、`app.js`、`favicon.svg`），不引任何第三方库。
 第三方来源说明见 [REFERENCES.md](REFERENCES.md)。Windows 单 exe 运行。
 
@@ -81,6 +81,31 @@ pwsh -File .\build.ps1 -Arch 386    # 指定 windows/386
 | DELETE `/mini-file/rmfiles` | 删除 |
 | POST `/mini-file/newtext`、`/updatetext` | 在线文本 |
 | POST/DELETE `/mini-file/session` | 登录 / 注销（JWT） |
+
+### WebDAV
+
+`/webdav/` 是一个可挂载的 WebDAV 端点，支持 `OPTIONS`、`PROPFIND`（Depth 0/1）、`GET/HEAD`、
+`PUT`、`MKCOL`、`DELETE`、`COPY`、`MOVE`、`LOCK/UNLOCK`、`PROPPATCH`，可以直接当网络驱动器用：
+
+```powershell
+# Windows 资源管理器 / net use（Basic 认证）
+net use Z: http://192.168.1.10:8080/webdav /user:admin 密码
+
+# macOS Finder：前往 → 连接服务器
+# http://192.168.1.10:8080/webdav
+
+# rclone
+rclone config   # 选 webdav，url 填 http://192.168.1.10:8080/webdav
+```
+
+- 鉴权支持 Basic（客户端填写账户密码）和浏览器里已登录的 cookie；匿名按 `[guest]` 规则处理。
+- 权限与网页端同一套：读要 `r`，上传/新建要 `w`，删除/覆盖/移动要 `d`；`rule.none` 的文件在列表里不出现、不能读，也不能通过 COPY/MOVE 搬到规则外。
+- 路径穿越、符号链接/目录联接逃逸、`.ini` 与内置保护名单在 WebDAV 上同样生效。
+- `LOCK` 只做协议应答（返回锁令牌），服务端不维护锁表——单人/小团队场景下不会出现客户端被锁卡死的问题。
+
+> Windows 自带的 WebDAV 客户端默认只允许 HTTPS + Basic，走 `http://` 需要把
+> `HKLM\SYSTEM\CurrentControlSet\Services\WebClient\Parameters\BasicAuthLevel` 改成 `2`
+> 并重启 `WebClient` 服务；macOS / rclone 无此限制。
 
 ## 管理控制台
 

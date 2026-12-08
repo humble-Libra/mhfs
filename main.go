@@ -469,10 +469,7 @@ func (s *Server) allowFilter(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) handleWebdav(w http.ResponseWriter, r *http.Request) {
-	// 3.1 内置完整 WebDAV；本重建版先返回 501，接口位置与鉴权钩子已预留
-	http.Error(w, "webdav not implemented in this rebuild", http.StatusNotImplemented)
-}
+// handleWebdav 见 webdav.go：PROPFIND/GET/PUT/MKCOL/DELETE/COPY/MOVE/LOCK
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
