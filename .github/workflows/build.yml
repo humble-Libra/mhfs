@@ -126,7 +126,8 @@ jobs:
           # 目标与 linux-armv7 完全相同（静态链接、不依赖 musl/glibc），单独命名只为发布页好认。
           - { goos: linux,   goarch: arm,     goarm: "7", label: openwrt-armv7,    ext: "" }
           - { goos: linux,   goarch: arm64,   goarm: "",  label: linux-arm64,        ext: "" }
-          - { goos: linux,   goarch: loong64, goarm: "",  label: linux-loongarch64,  ext: "" }
+          # loong64 在 Go 1.19 才引入，1.18 会报 unsupported GOOS/GOARCH，故单独指定工具链。
+          - { goos: linux,   goarch: loong64, goarm: "",  label: linux-loongarch64,  ext: "", gov: "1.22" }
           - { goos: darwin,  goarch: amd64,   goarm: "",  label: macos-x64,          ext: "" }
           - { goos: darwin,  goarch: arm64,   goarm: "",  label: macos-arm64,        ext: "" }
           - { goos: freebsd, goarch: amd64,   goarm: "",  label: freebsd-x64,        ext: "" }
@@ -136,7 +137,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.GO_VERSION }}
+          # 默认走 1.18（保 Win7）；矩阵里带 gov 的目标（如 loong64）用自己指定的版本
+          go-version: ${{ matrix.gov || env.GO_VERSION }}
           cache: false
 
       - name: build
