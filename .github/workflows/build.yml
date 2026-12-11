@@ -21,7 +21,10 @@ concurrency:
 
 env:
   CGO_ENABLED: "0"
-  GO_VERSION: "1.22"
+  # 与 go.mod 的 go 1.18 及本地工具链保持一致。
+  # 1.20 是最后一个支持 Windows 7/8 的版本，1.21 起最低要求 Win10；
+  # 因此这里钉在 1.18 系列（实际解析为 1.18.10），保住 Windows 7 的产物。
+  GO_VERSION: "1.18"
 
 jobs:
   check:
