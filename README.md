@@ -36,7 +36,7 @@ pwsh -File .\build.ps1              # → dist\mhfs.exe
 pwsh -File .\build.ps1 -Arch 386    # 指定 windows/386
 ```
 
-多平台产物由 GitHub Actions 编译（`.github/workflows/build.yml`），覆盖 12 个目标：
+多平台产物由 GitHub Actions 编译（`.github/workflows/build.yml`），覆盖 13 个目标：
 
 | 系统 | 架构 |
 |---|---|
@@ -45,11 +45,15 @@ pwsh -File .\build.ps1 -Arch 386    # 指定 windows/386
 | darwin | amd64 / arm64 |
 | freebsd | amd64 / arm64 |
 
+产物文件名按常见叫法命名：`windows-x64` / `windows-x86` / `windows-arm64`、`linux-x64` / `linux-x86` /
+`linux-armv7` / `linux-arm64` / `linux-loongarch64`、`macos-x64`（Intel）/ `macos-arm64`（Apple Silicon）、
+`freebsd-x64` / `freebsd-arm64`，另有一份 `openwrt-armv7`（与 `linux-armv7` 同目标，静态链接，软路由直接用）。
+
 - push `main`：`gofmt` / `go vet` / `go test` + 全矩阵编译，全绿后**自动打 tag 并发 Release**，
   版本号按最新 tag 递增补丁号（首个为 `v0.1.0`，之后 `v0.1.1`、`v0.1.2`…）。
 - 手动打 `v*` tag：用这个 tag 直接发布，不递增（想跳大版本就 `git tag v1.0.0 && git push --tags`）。
 - PR / `workflow_dispatch`：只编译验证，版本为 `dev-<sha>`，不发布。
-- Release 资产：12 个平台二进制 + `SHA256SUMS.txt`，Actions Artifacts 保留 30 天。
+- Release 资产：13 个平台二进制 + `SHA256SUMS.txt`，Actions Artifacts 保留 30 天。
 - 不想本地编也不想等：`pwsh -File .\build.ps1 -Ci`（用 `gh` 触发 CI）。
 
 **不要在本地 for 循环交叉编译**：每个新 `GOOS/GOARCH` 都要重编整套标准库，Windows 上会长时间没输出，看起来像卡死。

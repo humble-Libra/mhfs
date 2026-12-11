@@ -113,18 +113,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { goos: windows, goarch: amd64,   goarm: "",  label: windows-amd64,  ext: .exe }
-          - { goos: windows, goarch: "386",   goarm: "",  label: windows-386,    ext: .exe }
-          - { goos: windows, goarch: arm64,   goarm: "",  label: windows-arm64,  ext: .exe }
-          - { goos: linux,   goarch: amd64,   goarm: "",  label: linux-amd64,    ext: "" }
-          - { goos: linux,   goarch: "386",   goarm: "",  label: linux-386,      ext: "" }
-          - { goos: linux,   goarch: arm,     goarm: "7", label: linux-armv7,    ext: "" }
-          - { goos: linux,   goarch: arm64,   goarm: "",  label: linux-arm64,    ext: "" }
-          - { goos: linux,   goarch: loong64, goarm: "",  label: linux-loong64,  ext: "" }
-          - { goos: darwin,  goarch: amd64,   goarm: "",  label: darwin-amd64,   ext: "" }
-          - { goos: darwin,  goarch: arm64,   goarm: "",  label: darwin-arm64,   ext: "" }
-          - { goos: freebsd, goarch: amd64,   goarm: "",  label: freebsd-amd64,  ext: "" }
-          - { goos: freebsd, goarch: arm64,   goarm: "",  label: freebsd-arm64,  ext: "" }
+          - { goos: windows, goarch: amd64,   goarm: "",  label: windows-x64,        ext: .exe }
+          - { goos: windows, goarch: "386",   goarm: "",  label: windows-x86,        ext: .exe }
+          - { goos: windows, goarch: arm64,   goarm: "",  label: windows-arm64,      ext: .exe }
+          - { goos: linux,   goarch: amd64,   goarm: "",  label: linux-x64,          ext: "" }
+          - { goos: linux,   goarch: "386",   goarm: "",  label: linux-x86,          ext: "" }
+          - { goos: linux,   goarch: arm,     goarm: "7", label: linux-armv7,        ext: "" }
+          # OpenWrt 19.07 / 21.x 的 ARMv7 软路由（IPQ 系列，musl + Linux 5.4）。
+          # 目标与 linux-armv7 完全相同（静态链接、不依赖 musl/glibc），单独命名只为发布页好认。
+          - { goos: linux,   goarch: arm,     goarm: "7", label: openwrt-armv7,    ext: "" }
+          - { goos: linux,   goarch: arm64,   goarm: "",  label: linux-arm64,        ext: "" }
+          - { goos: linux,   goarch: loong64, goarm: "",  label: linux-loongarch64,  ext: "" }
+          - { goos: darwin,  goarch: amd64,   goarm: "",  label: macos-x64,          ext: "" }
+          - { goos: darwin,  goarch: arm64,   goarm: "",  label: macos-arm64,        ext: "" }
+          - { goos: freebsd, goarch: amd64,   goarm: "",  label: freebsd-x64,        ext: "" }
+          - { goos: freebsd, goarch: arm64,   goarm: "",  label: freebsd-arm64,      ext: "" }
     steps:
       - uses: actions/checkout@v4
 
@@ -149,8 +152,8 @@ jobs:
             -o "out/${file}" .
           ls -lh "out/${file}"
 
-      - name: smoke (linux-amd64)
-        if: matrix.label == 'linux-amd64'
+      - name: smoke (linux-x64)
+        if: matrix.label == 'linux-x64'
         shell: bash
         run: |
           set -euo pipefail
