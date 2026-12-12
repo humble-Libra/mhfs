@@ -247,9 +247,9 @@ table.files thead th.no-sort { cursor: default; }
 table.files tbody tr:last-child td { border-bottom: 0; }
 table.files tbody tr:hover { background: var(--hover); }
 
-.col-name { min-width: 240px; }
+.col-name { min-width: 0; }
 .col-size { width: 110px; white-space: nowrap; }
-.col-time { width: 180px; white-space: nowrap; color: var(--dim); font-size: 13px; }
+.col-time { width: 170px; white-space: nowrap; color: var(--dim); font-size: 13px; }
 .col-ops { width: 1%; white-space: nowrap; }
 
 .namecell {
@@ -286,6 +286,9 @@ table.files tbody tr:hover { background: var(--hover); }
 .col-name[data-icon="binary"] .ficon { color: #64748b; }
 .col-name[data-icon="file"] .ficon { color: #94a3b8; }
 .namecell a {
+    flex: 1 1 auto;
+    width: 0; /* 让文件名不参与表格最小宽度计算，超长时用省略号而不是把表格撑宽 */
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -515,15 +518,25 @@ textarea { resize: vertical; min-height: 120px; font-family: ui-monospace, Conso
 tr.loadmore td { padding: 14px; text-align: center; }
 .sizecalc { color: var(--link); cursor: pointer; font-size: 12px; }
 
+/* 窗口一窄就先拿掉修改时间，避免表格横向溢出、要靠底部滚动条才能看到操作列 */
+@media (max-width: 900px) {
+    .col-time { display: none; }
+}
+
 @media (max-width: 720px) {
     .welcome { flex-direction: column; align-items: flex-start; }
     .batchbar { flex-wrap: wrap; }
 
     .search input { width: 130px; }
-    .col-time { display: none; }
     .brand small { display: none; }
     .shell { margin-top: 12px; }
     .modal { max-width: 100%; }
+}
+
+@media (max-width: 560px) {
+    .col-size { display: none; }
+    table.files th, table.files td { padding: 8px; }
+    .namecell { gap: 6px; }
 }
 
 /* 拖拽文件到窗口时的提示 */
