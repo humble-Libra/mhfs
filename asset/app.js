@@ -623,7 +623,8 @@
             share.setAttribute("data-path", pRaw);
             ops.appendChild(share);
         }
-        if (!f.dir && f.mask.indexOf("W") >= 0) {
+        var canRename = f.dir ? f.mask.indexOf("D") >= 0 : f.mask.indexOf("W") >= 0;
+        if (canRename) {
             ops.appendChild(opButton("warn", "rename", "重命名", "rename", pRaw));
         }
         if (isEditable(f)) {
@@ -874,8 +875,8 @@
                 }
                 postForm(API + "session", { user: name, pwd: pwd.value }).then(function () {
                     fm.d.close();
-                    setUser(name);
-                    list();
+                    // “管理”入口是服务端按登录身份渲染的，登录后整页刷新才出现
+                    location.reload();
                 }).catch(function (err) {
                     fm.hint.textContent = err.status === 429 ? "失败次数太多，请稍后再试" : "用户名或密码不正确";
                 });
@@ -892,8 +893,8 @@
 
     function doLogout() {
         request(API + "session", { method: "DELETE" }).then(function () {
-            setUser(null);
-            list();
+            // 与登录同理：整页刷新才会撤掉服务端渲染的“管理”入口
+            location.reload();
         }).catch(function () {
             alertBox("退出登录失败，请稍后重试");
         });
@@ -1129,7 +1130,7 @@
         var input = textInput("text", abs);
         input.readOnly = true;
 
-        if (!readCookie("user") || !pRaw) {
+        if (!authUser() || !pRaw) {
             showShareResult(abs, "");
             return;
         }
@@ -1192,7 +1193,7 @@
     // ---------------------------------------------------------------- 账户
 
     function openAccount() {
-        var user = readCookie("user") || "";
+        var user = authUser();
         var oldPwd = textInput("password");
         oldPwd.autocomplete = "current-password";
         var newPwd = textInput("password");
@@ -1561,7 +1562,7 @@
         dom.themeBtn.addEventListener("click", toggleTheme);
 
         dom.userBtn.addEventListener("click", function () {
-            if (!readCookie("user")) openLogin();
+            if (!authUser()) openLogin();
             else openAccount();
         });
 
@@ -1725,9 +1726,16 @@
 
         applyLang();
         initTheme();
-        setUser(readCookie("user"));
+        setUser(authUser());
         bind();
         list();
+    }
+
+    // 登录身份以服务端渲染为准：cookie 里的名字可能早已失效（重启/改密/删号），
+    // 拿它当登录态会出现“显示 admin 但没有管理入口”的错觉
+    function authUser() {
+        var d = document.body && document.body.dataset;
+        return (d && d.user) || "";
     }
 
     function readCookie(name) {

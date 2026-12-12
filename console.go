@@ -207,7 +207,7 @@ func (c *console) cmdUsers() {
 		say("  （没有任何账户：匿名用户只读；未配置任何账户时为全权，见权限模型）")
 		return
 	}
-	sayf("  %-16s %-10s %s\n", "用户名", "密码", "默认权限")
+	sayf("  %-16s %-8s %-10s %s\n", "用户名", "角色", "密码", "默认权限")
 	var paths [][3]string
 	for _, name := range cfg.Order {
 		a := cfg.Accounts[name]
@@ -222,7 +222,11 @@ func (c *console) cmdUsers() {
 		if def == "" {
 			def = "（未设置）"
 		}
-		sayf("  %-16s %-10s %s\n", a.Name, pwd, def)
+		role := a.Role
+		if role == "" {
+			role = RoleUser
+		}
+		sayf("  %-16s %-8s %-10s %s\n", a.Name, role, pwd, def)
 		// 逐个路径的规则单列出来，否则"以为限制了、其实没写对"看不出来
 		for _, rk := range []string{"none", "r", "w", "d"} {
 			for _, p := range a.Rules[rk] {
@@ -266,12 +270,16 @@ func (c *console) cmdAddUser(first bool) {
 		rule = normalizeRule(rule)
 	}
 
+	role := RoleUser
+	if first || strings.EqualFold(name, "admin") {
+		role = RoleAdmin
+	}
 	c.s.cfg.mu.Lock()
-	c.s.cfg.Accounts[name] = &Account{Name: name, Password: pwd, Rules: map[string][]string{"default": {rule}}}
+	c.s.cfg.Accounts[name] = &Account{Name: name, Password: hashPassword(pwd), Role: role, Rules: map[string][]string{"default": {rule}}}
 	c.s.cfg.Order = append(c.s.cfg.Order, name)
 	c.s.cfg.mu.Unlock()
 
-	sayf("  ✓ 已创建用户 %s（权限 %s）\n", name, rule)
+	sayf("  ✓ 已创建用户 %s（权限 %s，角色 %s）\n", name, rule, role)
 	if pwd == "" {
 		say("  注意：该用户密码为空，任何人都能用这个名字直接登录")
 	}
@@ -325,7 +333,7 @@ func (c *console) cmdPasswd(f []string) {
 		return
 	}
 	c.s.cfg.mu.Lock()
-	a.Password = pwd
+	a.Password = hashPassword(pwd)
 	a.Ver++ // 旧会话（已下发的 JWT）立即失效
 	defRule := strings.Join(a.Rules["default"], "|")
 	c.s.cfg.mu.Unlock()
@@ -631,6 +639,17 @@ func (cfg *Config) Save(path string) error {
 			continue
 		}
 		fmt.Fprintf(&b, "\n[%s]\npassword=%s\n", a.Name, a.Password)
+		role := a.Role
+		if role == "" {
+			role = RoleUser
+		}
+		fmt.Fprintf(&b, "role=%s\n", role)
+		for _, d := range a.Manage {
+			fmt.Fprintf(&b, "manage=%s\n", d)
+		}
+		for _, rt := range a.Roots {
+			fmt.Fprintf(&b, "root=%s\n", rt)
+		}
 		for _, rk := range []string{"default", "none", "r", "w", "d"} {
 			if v, ok := a.Rules[rk]; ok && len(v) > 0 {
 				fmt.Fprintf(&b, "rule.%s=%s\n", rk, strings.Join(v, "|"))
@@ -640,5 +659,14 @@ func (cfg *Config) Save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
+	// 先写临时文件再 rename：写到一半中断不会把原配置截断
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-//go:embed asset/app.css asset/app.js asset/favicon.svg
+//go:embed asset/app.css asset/app.js asset/admin.css asset/admin.js asset/favicon.svg
 var assetFS embed.FS
 
 //go:embed web
@@ -245,6 +245,7 @@ func main() {
 	mux.HandleFunc("/webdav/", s.handleWebdav)
 	mux.HandleFunc("/webdav", s.handleWebdav)
 	mux.HandleFunc("/s", s.handleShare)
+	mux.HandleFunc("/admin", s.handleAdminPage)
 	mux.HandleFunc("/", s.handleIndex)
 
 	s.handler = s.allowFilter(s.secureHeaders(mux))
@@ -486,6 +487,15 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// 语言按浏览器逐请求决定，切换语言不用重启，也不影响其他人的控制台
 	lang := resolveLang(s.cfg.Lang, r.Header.Get("Accept-Language"))
+	isAdmin := false
+	userName := ""
+	if acc, ok := s.accountOf(r); ok && acc != nil {
+		isAdmin = acc.IsAdmin()
+		// guest 段代表匿名策略，不是登录身份
+		if !strings.EqualFold(acc.Name, "guest") {
+			userName = acc.Name
+		}
+	}
 	s.tpl.ExecuteTemplate(w, "index.html", map[string]interface{}{
 		"Title":        s.cfg.HTMLTitle,
 		"Notice":       s.cfg.HTMLNotice,
@@ -497,6 +507,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		"FolderZip":    strings.EqualFold(s.cfg.FolderDownload, "enable"),
 		"MaxUpload":    s.cfg.MaxUpload, // MB，0 表示不限制
 		"ImagePreview": s.cfg.ImagePreview,
+		"Admin":        isAdmin,
+		"User":         userName,
 	})
 }
 

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -79,11 +82,15 @@ func longestRule(acc *Account, osPath string) (string, int) {
 
 func (c *Config) maskForLocked(acc *Account, osPath string) PermMask {
 	if acc == nil {
-		// 匿名访客：已经配置了管理员之后，匿名只保留只读，
-		// 不能匿名上传或删除；完全没配置账户（直接双击临时分享）才维持原版全权
+		// 匿名访客：一旦建了账户（有管理员），默认零权限，必须由管理员显式开启；
+		// 完全没配置账户（直接双击临时分享）才维持全权，否则开箱就用不了
 		if c.hasUserAccountsLocked() {
-			return PermR
+			return 0
 		}
+		return PermAll
+	}
+	// 管理员不受 rule.* 约束；共享根与保护名单仍然生效
+	if acc.IsAdmin() {
 		return PermAll
 	}
 	var mask PermMask
@@ -159,7 +166,7 @@ func (c *Config) guestMaskFor(osPath string) PermMask {
 		return c.maskForLocked(a, osPath)
 	}
 	if c.hasUserAccountsLocked() {
-		return PermR
+		return 0
 	}
 	return PermAll
 }
@@ -219,11 +226,11 @@ func insideRoot(root, p string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
-// insideAnyRoot 真实路径必须落在某个共享根内。
+// insideAny 真实路径必须落在给定的某个根内。
 // 写操作前单独再确认一次：resolve 只校验了父目录，落盘时可能穿过目录联接（junction）
-// 或符号链接跳到共享目录之外。
-func (s *Server) insideAnyRoot(p string) bool {
-	for _, r := range s.Roots {
+// 或符号链接跳到根目录之外。
+func insideAny(roots []string, p string) bool {
+	for _, r := range roots {
 		if insideRoot(r, p) {
 			return true
 		}
@@ -231,7 +238,103 @@ func (s *Server) insideAnyRoot(p string) bool {
 	return false
 }
 
-func (s *Server) resolve(urlPath string) (string, bool) {
+// insideAnyRoot 全局共享根版本，保留给不依赖请求的调用点与测试
+func (s *Server) insideAnyRoot(p string) bool { return insideAny(s.Roots, p) }
+
+// cleanRootPath 统一根路径写法：Windows 盘符根补成 "D:\"，避免 filepath.Clean("D:") 变成相对路径
+func cleanRootPath(p string) string {
+	p = filepath.Clean(strings.TrimSpace(p))
+	if runtime.GOOS == "windows" && len(p) == 2 && p[1] == ':' {
+		p += `\`
+	}
+	return p
+}
+
+// rootName 根在 URL 里的展示名：Windows 盘符显示 D:，其余用目录名
+func rootName(root string) string {
+	clean := filepath.Clean(root)
+	if runtime.GOOS == "windows" && len(clean) == 3 && clean[1] == ':' && (clean[2] == '\\' || clean[2] == '/') {
+		return clean[:2]
+	}
+	base := filepath.Base(clean)
+	if base == "." || base == string(os.PathSeparator) || base == "" {
+		return clean
+	}
+	return base
+}
+
+// rootTag 根在 URL / 分享链接里的名字。
+// 同名的根（D:\share 与 E:\share）会撞名，此时追加路径短哈希区分，
+// 否则多根用户与分享链接可能解析到另一个同名根。
+func rootTag(root string, roots []string) string {
+	name := rootName(root)
+	n := 0
+	for _, r := range roots {
+		if strings.EqualFold(rootName(r), name) {
+			n++
+		}
+	}
+	if n <= 1 {
+		return name
+	}
+	h := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(root))))
+	return name + "-" + hex.EncodeToString(h[:3])
+}
+
+// rootsForLocked 调用方已持锁时使用
+func (c *Config) rootsForLocked(acc *Account) []string {
+	if acc != nil && len(acc.Roots) > 0 {
+		return append([]string(nil), acc.Roots...)
+	}
+	return append([]string(nil), c.RootPaths...)
+}
+
+// rootsForAcc 账户的有效浏览根：有自定义根就用它，否则回落到全局 shared path
+func (c *Config) rootsForAcc(acc *Account) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.rootsForLocked(acc)
+}
+
+func (s *Server) rootsOf(r *http.Request) []string {
+	acc, _ := s.accountOf(r)
+	return s.cfg.rootsForAcc(acc)
+}
+
+func (s *Server) resolveFor(r *http.Request, urlPath string) (string, bool) {
+	return resolveIn(s.rootsOf(r), urlPath)
+}
+
+func (s *Server) insideFor(r *http.Request, p string) bool {
+	return insideAny(s.rootsOf(r), p)
+}
+
+// allRoots 全局根与所有账户自定义根的并集。
+// 分享链接由签名授权，可能指向用户的私有根，解析时按这个集合做边界校验。
+func (s *Server) allRoots() []string {
+	out := append([]string(nil), s.Roots...)
+	seen := map[string]bool{}
+	for _, p := range out {
+		seen[strings.ToLower(filepath.Clean(p))] = true
+	}
+	s.cfg.mu.RLock()
+	for _, a := range s.cfg.Accounts {
+		if a == nil {
+			continue
+		}
+		for _, p := range a.Roots {
+			k := strings.ToLower(filepath.Clean(p))
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, p)
+			}
+		}
+	}
+	s.cfg.mu.RUnlock()
+	return out
+}
+
+func resolveIn(roots []string, urlPath string) (string, bool) {
 	urlPath = filepath.ToSlash(urlPath)
 	if !strings.HasPrefix(urlPath, "/") {
 		urlPath = "/" + urlPath
@@ -254,12 +357,15 @@ func (s *Server) resolve(urlPath string) (string, bool) {
 	clean := filepath.ToSlash(filepath.Clean(urlPath))
 	clean = strings.TrimPrefix(clean, "/")
 
-	if len(s.Roots) == 1 {
-		p := s.Roots[0]
+	if len(roots) == 0 {
+		return "", false
+	}
+	if len(roots) == 1 {
+		p := roots[0]
 		if clean != "" && clean != "." {
 			p = filepath.Join(p, filepath.FromSlash(clean))
 		}
-		if !insideRoot(s.Roots[0], p) {
+		if !insideRoot(roots[0], p) {
 			return "", false
 		}
 		return p, true
@@ -269,8 +375,8 @@ func (s *Server) resolve(urlPath string) (string, bool) {
 		return "", true
 	}
 	segs := strings.SplitN(clean, "/", 2)
-	for _, r := range s.Roots {
-		if strings.EqualFold(filepath.Base(r), segs[0]) {
+	for _, r := range roots {
+		if strings.EqualFold(rootTag(r, roots), segs[0]) || strings.EqualFold(rootName(r), segs[0]) || strings.EqualFold(filepath.Base(r), segs[0]) {
 			p := r
 			if len(segs) == 2 {
 				p = filepath.Join(r, filepath.FromSlash(segs[1]))
@@ -282,6 +388,86 @@ func (s *Server) resolve(urlPath string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// resolve 全局根版本，保留给启动检查、测试等不依赖请求的场景
+func (s *Server) resolve(urlPath string) (string, bool) {
+	return resolveIn(s.Roots, urlPath)
+}
+
+// ruleAt 该路径上是否有"正好落在这里"的显式规则（不含从父目录继承来的）
+func ruleAt(acc *Account, osPath string) (string, bool) {
+	if acc == nil {
+		return "", false
+	}
+	lp := strings.ToLower(strings.TrimRight(filepath.Clean(osPath), `\/`))
+	for _, k := range []string{"none", "r", "w", "d"} {
+		for _, d := range acc.Rules[k] {
+			dl := strings.ToLower(strings.TrimRight(filepath.Clean(d), `\/`))
+			if dl != "" && dl == lp {
+				return k, true
+			}
+		}
+	}
+	return "", false
+}
+
+// ruleUnder 该账户是否有显式规则落在这个目录之下。
+// 用于列表"穿透"：用户只被授权深层目录时，上层目录本身不可读，
+// 但仍要能在列表里看到通往该目录的那一层，否则登录后是一片空白。
+func (c *Config) ruleUnder(acc *Account, osPath string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if acc == nil {
+		return false
+	}
+	lp := strings.ToLower(filepath.Clean(osPath))
+	for k, list := range acc.Rules {
+		if k == "default" {
+			continue
+		}
+		for _, d := range list {
+			dl := strings.ToLower(filepath.Clean(d))
+			if strings.HasPrefix(dl, lp+`\`) || strings.HasPrefix(dl, lp+`/`) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// adminCountLocked 统计管理员数量（调用方需持锁），用于"最后一个管理员"保护
+func (c *Config) adminCountLocked() int {
+	n := 0
+	for _, a := range c.Accounts {
+		if a != nil && !strings.EqualFold(a.Name, "guest") && a.IsAdmin() {
+			n++
+		}
+	}
+	return n
+}
+
+// managesPath 该账户是否被委派管理这个目录（自身或其子目录）
+func (a *Account) managesPath(osPath string) bool {
+	if a == nil {
+		return false
+	}
+	lp := strings.ToLower(filepath.Clean(osPath))
+	for _, d := range a.Manage {
+		d = strings.ToLower(filepath.Clean(d))
+		if d == "" {
+			continue
+		}
+		if lp == d || strings.HasPrefix(lp, d+`\`) || strings.HasPrefix(lp, d+`/`) {
+			return true
+		}
+	}
+	return false
+}
+
+// subsetMask 授出权限是否不超过自身权限（子集原则）
+func subsetMask(own, grant PermMask) bool {
+	return grant&^own == 0
 }
 
 func maskString(m PermMask) string { return m.String() }

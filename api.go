@@ -65,7 +65,7 @@ func (s *Server) pathFor(r *http.Request, key string) (string, string, bool) {
 	if s.hasHiddenSegment(urlPath) {
 		return "", "", false
 	}
-	osPath, ok := s.resolve(urlPath)
+	osPath, ok := s.resolveFor(r, urlPath)
 	if !ok || s.isDeniedPath(osPath) {
 		return "", "", false
 	}
@@ -272,6 +272,20 @@ func allowedMethods(rest string) string {
 	case strings.HasPrefix(rest, "shared/"), strings.HasPrefix(rest, "downloaddir/"):
 		return "GET"
 	}
+	// 管理接口按动作收紧方法，避免以后新增分支时把写操作暴露成任意方法
+	if strings.HasPrefix(rest, "admin/") {
+		switch rest {
+		case "admin/me", "admin/tree", "admin/browse":
+			return "GET"
+		case "admin/users":
+			return "GET,POST,DELETE"
+		case "admin/settings", "admin/anon":
+			return "GET,POST"
+		case "admin/users/update", "admin/perm", "admin/pickdir", "admin/restart":
+			return "POST"
+		}
+		return ""
+	}
 	switch rest {
 	case "files", "exist", "search", "preview", "stat":
 		return "GET"
@@ -306,6 +320,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.HasPrefix(rest, "admin/"):
+		s.handleAdminAPI(w, r, rest)
 	case rest == "files":
 		s.apiFiles(w, r)
 	case rest == "exist":
@@ -376,29 +392,37 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 		s.bad(w)
 		return
 	}
+	roots := s.rootsOf(r)
 	if osPath == "" { // 多根目录的虚拟顶层
-		resp := listResp{VirtualRoot: len(s.Roots), CurrentMask: maskString(s.maskOf(r, s.Roots[0])), Files: []fileEntry{}}
-		for _, root := range s.Roots {
+		firstMask := ""
+		if len(roots) > 0 {
+			firstMask = maskString(s.maskOf(r, roots[0]))
+		}
+		resp := listResp{VirtualRoot: len(roots), CurrentMask: firstMask, Files: []fileEntry{}}
+		for _, root := range roots {
 			if st, err := os.Stat(root); err == nil {
-				resp.Files = append(resp.Files, s.entryFor(r, filepath.Base(root), "", root, st, false))
+				resp.Files = append(resp.Files, s.entryFor(r, rootTag(root, roots), "", root, st, false))
 			}
 		}
 		jsonOK(w, http.StatusOK, resp)
 		return
 	}
 	mask := s.maskOf(r, osPath)
-	if mask&PermR == 0 {
-		s.deny(w)
-		return
-	}
 	st, err := os.Stat(osPath)
 	if err != nil {
 		s.bad(w)
 		return
 	}
+	if mask&PermR == 0 && !st.IsDir() {
+		s.deny(w)
+		return
+	}
+	// 目录本身不可读时仍允许列目录：只显示有读权限的子项，
+	// 以及"下面有显式授权"的目录（穿透），否则深层授权无法到达
+	acc, _ := s.accountOf(r)
 	resp := listResp{CurrentMask: maskString(mask), Files: []fileEntry{}}
-	if len(s.Roots) > 1 {
-		resp.VirtualRoot = len(s.Roots)
+	if len(roots) > 1 {
+		resp.VirtualRoot = len(roots)
 	}
 	if st.IsDir() {
 		ents, err := os.ReadDir(osPath)
@@ -413,6 +437,12 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			full := filepath.Join(osPath, e.Name())
+			cm := s.maskOf(r, full)
+			if cm&PermR == 0 {
+				if !info.IsDir() || !s.cfg.ruleUnder(acc, full) {
+					continue
+				}
+			}
 			fe := s.entryFor(r, e.Name(), "", full, info, true)
 			if info.IsDir() {
 				dirs = append(dirs, fe)
@@ -424,12 +454,17 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(dirs, func(i, j int) bool { return byName(dirs[i], dirs[j]) })
 		sort.Slice(files, func(i, j int) bool { return byName(files[i], files[j]) })
 		resp.Files = append(append(resp.Files, dirs...), files...)
+		// 目录完全不可读且没有任何可见子项：按无权限处理，避免"空目录"泄露存在性
+		if mask&PermR == 0 && len(resp.Files) == 0 {
+			s.deny(w)
+			return
+		}
 	}
 	jsonOK(w, http.StatusOK, resp)
 }
 
 func (s *Server) apiExist(w http.ResponseWriter, r *http.Request) {
-	osPath, ok := s.resolve(normalizeURLPath(formVal(r, "file")))
+	osPath, ok := s.resolveFor(r, normalizeURLPath(formVal(r, "file")))
 	// 保护对象与无读权限的路径一律按"不存在"处理，避免被用来探测文件名
 	if !ok || s.isDeniedPath(osPath) || s.maskOf(r, osPath)&PermR == 0 {
 		s.missing(w)
@@ -443,8 +478,9 @@ func (s *Server) apiExist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
+	roots := s.rootsOf(r)
 	readable := false
-	for _, root := range s.Roots {
+	for _, root := range roots {
 		if s.can(r, root, PermR) {
 			readable = true
 			break
@@ -459,14 +495,18 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
-	resp := listResp{CurrentMask: maskString(s.maskOf(r, s.Roots[0])), Files: []fileEntry{}}
+	firstMask := ""
+	if len(roots) > 0 {
+		firstMask = maskString(s.maskOf(r, roots[0]))
+	}
+	resp := listResp{CurrentMask: firstMask, Files: []fileEntry{}}
 	if kw == "" {
 		jsonOK(w, http.StatusOK, resp)
 		return
 	}
 	const pageSize = 200
 	seen := 0
-	for _, root := range s.Roots {
+	for _, root := range roots {
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || len(resp.Files) >= pageSize {
 				return nil
@@ -496,8 +536,8 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 			seen++
 			rel, _ := filepath.Rel(root, p)
 			urlPath := "/" + filepath.ToSlash(rel)
-			if len(s.Roots) > 1 {
-				urlPath = "/" + filepath.Base(root) + urlPath
+			if len(roots) > 1 {
+				urlPath = "/" + rootTag(root, roots) + urlPath
 			}
 			fe := s.entryFor(r, d.Name(), urlPath, p, info, false)
 			fe.Mask = maskString(mask)
@@ -530,19 +570,33 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.ParseMultipartForm(4 << 20)
+	// 登录也校验来源，防止跨站表单把访客顶成攻击者的账户（login CSRF）
+	if r.Method == http.MethodPost && !sameOriginRequest(r) {
+		jsonErr(w, http.StatusForbidden, "cross-origin request rejected")
+		return
+	}
 	user := strings.TrimSpace(formVal(r, "user"))
 	pwd := formVal(r, "pwd")
 	acc, found := s.cfg.findAccount(user)
 	// 匿名与"账户已不存在"都不允许登录；免密账户只接受空密码
-	if user == "" || !found || acc == nil {
+	if user == "" || !found || acc == nil || strings.EqualFold(acc.Name, "guest") {
 		fail()
 		return
 	}
-	if (acc.Password != "" && !safeEqual(acc.Password, pwd)) || (acc.Password == "" && pwd != "") {
+	if !verifyPassword(acc.Password, pwd) {
 		fail()
 		return
 	}
 	s.guard.reset(host)
+	// 旧配置里的明文口令，登录成功后顺手改写成哈希并落盘
+	if passwordNeedsUpgrade(acc.Password) {
+		s.cfg.mu.Lock()
+		acc.Password = hashPassword(pwd)
+		s.cfg.mu.Unlock()
+		if err := s.cfg.Save(s.cfg.confPath()); err != nil {
+			s.opsLog(r, acc.Name, "password hash upgrade failed", err.Error())
+		}
+	}
 	exp := time.Now().Add(time.Duration(s.cfg.SessionTimeout) * time.Minute)
 	secure := s.cfg.SSLCert != "" && s.cfg.SSLKey != ""
 	http.SetCookie(w, &http.Cookie{Name: "JWT", Value: signJWTExp(acc.Name, acc.Ver, exp),
@@ -558,7 +612,7 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiNewDir(w http.ResponseWriter, r *http.Request) {
 	r.ParseMultipartForm(4 << 20)
 	urlPath, osPath, ok := s.pathFor(r, "filepath")
-	if !ok || urlPath == "/" || !s.insideAnyRoot(osPath) {
+	if !ok || urlPath == "/" || !s.insideFor(r, osPath) {
 		s.bad(w)
 		return
 	}
@@ -578,12 +632,12 @@ func (s *Server) apiRename(w http.ResponseWriter, r *http.Request) {
 	r.ParseMultipartForm(4 << 20)
 	oldURL := normalizeURLPath(formVal(r, "old"))
 	newURL := normalizeURLPath(formVal(r, "new"))
-	oldPath, ok1 := s.resolve(oldURL)
-	newPath, ok2 := s.resolve(newURL)
+	oldPath, ok1 := s.resolveFor(r, oldURL)
+	newPath, ok2 := s.resolveFor(r, newURL)
 	// 保护对象既不能被移走（搬出保护范围），也不能被覆盖（把 ini 换成自己的）
 	if !ok1 || !ok2 || oldURL == "/" || newURL == "/" ||
 		s.hasHiddenSegment(oldURL) || s.hasHiddenSegment(newURL) ||
-		s.isDeniedPath(oldPath) || s.isDeniedPath(newPath) || !s.insideAnyRoot(newPath) {
+		s.isDeniedPath(oldPath) || s.isDeniedPath(newPath) || !s.insideFor(r, newPath) {
 		s.deny(w)
 		return
 	}
@@ -595,6 +649,19 @@ func (s *Server) apiRename(w http.ResponseWriter, r *http.Request) {
 	if _, err := os.Stat(newPath); err == nil && !s.can(r, newPath, PermW) {
 		s.deny(w)
 		return
+	}
+	// 目录改名：不能挪进自己内部，也不能把带 rule.none 的子项整体换个路径绕过限制
+	if st, err := os.Stat(oldPath); err == nil && st.IsDir() {
+		if rel, err := filepath.Rel(oldPath, newPath); err == nil &&
+			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			s.bad(w)
+			return
+		}
+		acc, _ := s.accountOf(r)
+		if p, blocked := s.noneChild(acc, oldPath); blocked {
+			jsonErr(w, http.StatusForbidden, "permission denied: "+p)
+			return
+		}
 	}
 	if err := os.Rename(oldPath, newPath); err != nil {
 		s.oops(w)
@@ -615,7 +682,7 @@ func (s *Server) apiRemove(w http.ResponseWriter, r *http.Request) {
 		s.bad(w)
 		return
 	}
-	for _, root := range s.Roots {
+	for _, root := range s.rootsOf(r) {
 		if strings.EqualFold(filepath.Clean(osPath), filepath.Clean(root)) {
 			s.bad(w)
 			return
@@ -684,7 +751,7 @@ func (s *Server) apiText(w http.ResponseWriter, r *http.Request, create bool) {
 	}
 	name := strings.TrimSpace(formVal(r, key))
 	text := formVal(r, "text")
-	dirPath, ok := s.resolve(dirURL)
+	dirPath, ok := s.resolveFor(r, dirURL)
 	if !ok || badName(name) || s.hasHiddenSegment(dirURL) {
 		s.bad(w)
 		return
@@ -695,7 +762,7 @@ func (s *Server) apiText(w http.ResponseWriter, r *http.Request, create bool) {
 	}
 	target := filepath.Join(dirPath, name)
 	// 目录可写不等于这个文件名可写：目标自身的规则同样要满足
-	if s.isDeniedPath(target) || !s.insideAnyRoot(target) || !s.can(r, target, PermW) {
+	if s.isDeniedPath(target) || !s.insideFor(r, target) || !s.can(r, target, PermW) {
 		s.deny(w)
 		return
 	}
@@ -727,7 +794,7 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		return
 	}
 	folder := normalizeURLPath(formVal(r, "folder"))
-	dirPath, ok := s.resolve(folder)
+	dirPath, ok := s.resolveFor(r, folder)
 	if !ok || s.isDeniedPath(dirPath) || s.hasHiddenSegment(folder) {
 		s.deny(w)
 		return
@@ -751,7 +818,7 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		return err == nil
 	}
 	writable := func(dst string) bool {
-		return !s.isDeniedPath(dst) && s.insideAnyRoot(dst) && s.can(r, dst, PermW)
+		return !s.isDeniedPath(dst) && s.insideFor(r, dst) && s.can(r, dst, PermW)
 	}
 
 	if !multi {
@@ -816,7 +883,7 @@ func (s *Server) openRead(w http.ResponseWriter, r *http.Request, urlPath string
 		http.NotFound(w, r)
 		return "", nil, false
 	}
-	osPath, ok := s.resolve(urlPath)
+	osPath, ok := s.resolveFor(r, urlPath)
 	if !ok || s.isDeniedPath(osPath) {
 		s.bad(w)
 		return "", nil, false
@@ -839,12 +906,17 @@ func (s *Server) apiDownload(w http.ResponseWriter, r *http.Request, urlPath str
 
 // servePath 输出单个文件；checkPerm=false 仅供已签名的分享链接复用
 func (s *Server) servePath(w http.ResponseWriter, r *http.Request, urlPath string, checkPerm bool) {
+	s.servePathIn(w, r, urlPath, checkPerm, s.rootsOf(r))
+}
+
+// servePathIn 按给定根解析并输出；分享链接用全量根，登录用户用自己的根
+func (s *Server) servePathIn(w http.ResponseWriter, r *http.Request, urlPath string, checkPerm bool, roots []string) {
 	urlPath = normalizeURLPath(urlPath)
 	if s.hasHiddenSegment(urlPath) {
 		http.NotFound(w, r)
 		return
 	}
-	osPath, ok := s.resolve(urlPath)
+	osPath, ok := resolveIn(roots, urlPath)
 	if !ok || s.isDeniedPath(osPath) {
 		s.bad(w)
 		return
@@ -917,7 +989,7 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 		if d.IsDir() {
 			return nil
 		}
-		if !s.insideAnyRoot(p) { // 指向共享目录之外的链接不打包
+		if !s.insideFor(r, p) { // 指向根目录之外的链接不打包
 			return nil
 		}
 		rel, _ := filepath.Rel(osPath, p)
@@ -1034,7 +1106,7 @@ func (s *Server) apiDownloadZip(w http.ResponseWriter, r *http.Request) {
 	var items []item
 	for _, p := range paths {
 		u := normalizeURLPath(p)
-		osPath, ok := s.resolve(u)
+		osPath, ok := s.resolveFor(r, u)
 		if !ok || s.hasHiddenSegment(u) || s.isDeniedPath(osPath) || !s.can(r, osPath, PermR) {
 			s.deny(w)
 			return
@@ -1067,7 +1139,7 @@ func (s *Server) apiDownloadZip(w http.ResponseWriter, r *http.Request) {
 				}
 				return nil
 			}
-			if d.IsDir() || !s.can(r, p, PermR) || !s.insideAnyRoot(p) {
+			if d.IsDir() || !s.can(r, p, PermR) || !s.insideFor(r, p) {
 				return nil
 			}
 			rel, _ := filepath.Rel(base, p)
@@ -1096,7 +1168,7 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oldPwd, newPwd := formVal(r, "old"), formVal(r, "new")
-	if acc.Password != "" && !safeEqual(acc.Password, oldPwd) {
+	if acc.Password != "" && !verifyPassword(acc.Password, oldPwd) {
 		jsonErr(w, http.StatusForbidden, "old password incorrect")
 		return
 	}
@@ -1105,7 +1177,7 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.mu.Lock()
-	acc.Password = newPwd
+	acc.Password = hashPassword(newPwd)
 	acc.Ver++
 	ver := acc.Ver
 	name := acc.Name

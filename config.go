@@ -13,9 +13,21 @@ type Account struct {
 	Name     string
 	Password string
 	Rules    map[string][]string // default / none / r / w / d
+	Role     string              // admin / user（空视为 user，加载时归一）
+	Manage   []string            // 普通用户可管理的目录（绝对路径）
+	Roots    []string            // 该用户自己的浏览根；为空时用全局 shared path
 	// Ver 密码版本：改一次密码就 +1，签出的 JWT 里带着它，
 	// 对不上即视为失效——否则改完密码，旧 cookie 还能用到过期
 	Ver int
+}
+
+const (
+	RoleAdmin = "admin"
+	RoleUser  = "user"
+)
+
+func (a *Account) IsAdmin() bool {
+	return a != nil && a.Role == RoleAdmin
 }
 
 // Config 汇总命令行与 ini 配置（可由管理控制台并发修改，读取需持锁）
@@ -167,12 +179,68 @@ func loadConfig(path string, cfg *Config) error {
 		switch {
 		case key == "password":
 			acc.Password = val
+		case key == "role":
+			if strings.EqualFold(val, RoleAdmin) {
+				acc.Role = RoleAdmin
+			} else {
+				acc.Role = RoleUser
+			}
+		case key == "manage":
+			for _, p := range splitList(val) {
+				if abs, err := filepath.Abs(p); err == nil {
+					p = abs
+				}
+				acc.Manage = append(acc.Manage, p)
+			}
+		case key == "root":
+			for _, p := range splitList(val) {
+				if abs, err := filepath.Abs(p); err == nil {
+					p = abs
+				}
+				acc.Roots = append(acc.Roots, cleanRootPath(p))
+			}
 		case strings.HasPrefix(key, "rule."):
 			name := strings.TrimPrefix(key, "rule.")
 			acc.Rules[name] = append(acc.Rules[name], splitList(val)...)
 		}
 	}
+	normalizeRoles(cfg)
 	return nil
+}
+
+// normalizeRoles 兼容没有 role 键的老配置，并保证始终存在管理员：
+// 名为 admin 的段一定是管理员；一个管理员都没有时，把第一个非 guest 账户提升上来。
+// 否则升级后没人能进管理面板，等于把用户锁在外面。
+func normalizeRoles(cfg *Config) {
+	admins := 0
+	first := ""
+	for _, name := range cfg.Order {
+		a := cfg.Accounts[name]
+		if a == nil {
+			continue
+		}
+		if strings.EqualFold(name, "guest") {
+			if a.Role == RoleAdmin {
+				a.Role = RoleUser // guest 不是人，不能当管理员
+			}
+			continue
+		}
+		if strings.EqualFold(name, "admin") {
+			a.Role = RoleAdmin
+		}
+		if a.Role == "" {
+			a.Role = RoleUser
+		}
+		if a.Role == RoleAdmin {
+			admins++
+		}
+		if first == "" {
+			first = name
+		}
+	}
+	if admins == 0 && first != "" {
+		cfg.Accounts[first].Role = RoleAdmin
+	}
 }
 
 func splitList(v string) []string {
