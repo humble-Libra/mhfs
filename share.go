@@ -47,6 +47,17 @@ func (s *Server) shareSign(p string, exp int64, code string) string {
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
+// shareSignRoot 带根名的签名：用户有自己的根时，链接要指明在哪个根下解析，
+// 否则多根用户之间同一个相对路径会指向不同目录。
+func (s *Server) shareSignRoot(p string, exp int64, code, root string) string {
+	if root == "" {
+		return s.shareSign(p, exp, code)
+	}
+	m := hmac.New(sha256.New, []byte(s.shareSecret()))
+	fmt.Fprintf(m, "%s\n%d\n%s\n%s", p, exp, code, root)
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
 func shareEqual(a, b string) bool {
 	return hmac.Equal([]byte(a), []byte(b))
 }
@@ -60,13 +71,23 @@ func (s *Server) apiShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	urlPath := normalizeURLPath(formVal(r, "filepath"))
-	osPath, ok := s.resolve(urlPath)
+	osPath, ok := s.resolveFor(r, urlPath)
 	if !ok || s.hasHiddenSegment(urlPath) || s.isDeniedPath(osPath) || !s.can(r, osPath, PermR) {
 		s.deny(w)
 		return
 	}
 	ttl, _ := strconv.Atoi(formVal(r, "ttl")) // 小时；0=永久
 	code := strings.TrimSpace(formVal(r, "code"))
+	// 记录链接落在哪个根里，访问时按根标识解析，避免多根用户之间歧义。
+	// 标识在全局根集合上计算，同名根会带路径哈希，不会被另一个同名根顶替
+	rootTagName := ""
+	all := s.allRoots()
+	for _, root := range s.rootsOf(r) {
+		if insideRoot(root, osPath) {
+			rootTagName = rootTag(root, all)
+			break
+		}
+	}
 	var exp int64
 	if ttl > 0 {
 		exp = time.Now().Add(time.Duration(ttl) * time.Hour).Unix()
@@ -74,7 +95,10 @@ func (s *Server) apiShare(w http.ResponseWriter, r *http.Request) {
 	q := url.Values{}
 	q.Set("p", urlPath)
 	q.Set("e", strconv.FormatInt(exp, 10))
-	q.Set("s", s.shareSign(urlPath, exp, code))
+	q.Set("s", s.shareSignRoot(urlPath, exp, code, rootTagName))
+	if rootTagName != "" {
+		q.Set("r", rootTagName)
+	}
 	scheme := "http"
 	if s.cfg.SSLCert != "" && s.cfg.SSLKey != "" {
 		scheme = "https"
@@ -118,12 +142,13 @@ func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
 	p := normalizeURLPath(q.Get("p"))
 	exp, _ := strconv.ParseInt(q.Get("e"), 10, 64)
 	sig := q.Get("s")
+	rootKey := strings.TrimSpace(q.Get("r"))
 	if p == "/" || sig == "" {
 		http.Error(w, "无效的分享链接", http.StatusBadRequest)
 		return
 	}
 	// 先用空提取码验一次：能对上说明是免提取码链接
-	codeOK := shareEqual(sig, s.shareSign(p, exp, ""))
+	codeOK := shareEqual(sig, s.shareSignRoot(p, exp, "", rootKey))
 	if !codeOK {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		if s.shareGuard.blocked(host) {
@@ -133,7 +158,7 @@ func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			parseFormAny(r, 1<<20)
 			code := formVal(r, "code")
-			if shareEqual(sig, s.shareSign(p, exp, code)) {
+			if shareEqual(sig, s.shareSignRoot(p, exp, code, rootKey)) {
 				codeOK = true
 				s.shareGuard.reset(host)
 			} else {
@@ -149,7 +174,36 @@ func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "链接已过期", http.StatusGone)
 		return
 	}
-	s.servePath(w, r, p, false)
+	// 分享链接由签名授权，可能指向用户的私有根；有根标识就只在该根内解析。
+	// 先按唯一标识（可能带哈希）匹配，再兼容旧链接的纯根名
+	roots := s.allRoots()
+	if rootKey != "" {
+		roots = nil
+		all := s.allRoots()
+		for _, root := range all {
+			if strings.EqualFold(rootTag(root, all), rootKey) {
+				roots = []string{root}
+				break
+			}
+		}
+		if roots == nil {
+			// 旧链接：r 里只有根名，且这个名字必须只对应一个根
+			for _, root := range all {
+				if strings.EqualFold(rootName(root), rootKey) {
+					if roots != nil {
+						roots = nil
+						break
+					}
+					roots = []string{root}
+				}
+			}
+		}
+		if roots == nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	s.servePathIn(w, r, p, false, roots)
 }
 
 func filepathBase(p string) string {

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账户与权限 · Mini File</title>
+<link rel="icon" href="/asset/favicon.svg">
+<link rel="stylesheet" href="/asset/app.css">
+<link rel="stylesheet" href="/asset/admin.css">
+</head>
+<body>
+<header class="abar">
+    <a class="btn ghost" href="/">← 返回文件</a>
+    <strong>账户与权限</strong>
+    <span class="muted" id="who"></span>
+    <span class="sp"></span>
+    <button class="btn" id="settingsBtn" type="button">设置</button>
+    <button class="btn" id="themeBtn" type="button" title="切换主题">☀</button>
+    <button class="btn" id="logoutBtn" type="button">退出</button>
+</header>
+
+<main class="awrap">
+    <section class="panel aside">
+        <div class="ahead">
+            <span>用户</span>
+            <button class="btn sm primary" id="addUserBtn" type="button">+ 新建</button>
+        </div>
+        <ul class="ulist" id="userList"></ul>
+        <div class="anon" id="anonBox">
+            <div class="ahead"><span>匿名访问</span></div>
+            <div class="seg" id="anonSeg">
+                <button type="button" data-mode="rwd">全权</button>
+                <button type="button" data-mode="r">只读</button>
+                <button type="button" data-mode="none">禁止</button>
+            </div>
+            <p class="muted small">匿名指未登录访客；改动立即生效。</p>
+        </div>
+    </section>
+
+    <section class="panel mainpane">
+        <div class="ahead">
+            <span id="treeTitle">目录权限</span>
+            <span class="sp"></span>
+            <label class="muted small">配置对象
+                <select id="targetUser"></select>
+            </label>
+        </div>
+        <div class="tree" id="tree"><p class="muted pad">加载中…</p></div>
+        <div class="editor" id="editor">
+            <div class="etitle muted">选择左侧目录进行权限配置</div>
+        </div>
+    </section>
+</main>
+
+<div class="amodal hidden" id="modal">
+    <div class="mbox panel">
+        <div class="ahead"><span id="modalTitle">新建用户</span><span class="sp"></span>
+            <button class="btn ghost sm" type="button" id="modalClose">✕</button>
+        </div>
+        <div class="mbody" id="modalBody"></div>
+        <div class="mfoot">
+            <span class="err" id="modalErr"></span>
+            <span class="sp"></span>
+            <button class="btn" type="button" id="modalCancel">取消</button>
+            <button class="btn primary" type="button" id="modalOk">确定</button>
+        </div>
+    </div>
+</div>
+
+<script src="/asset/admin.js"></script>
+</body>
+</html>

@@ -42,10 +42,7 @@ func (s *Server) davAuth(r *http.Request) (*Account, string, bool) {
 		if !found || acc == nil {
 			return nil, "", false
 		}
-		if acc.Password != "" && !safeEqual(acc.Password, pwd) {
-			return nil, "", false
-		}
-		if acc.Password == "" && pwd != "" {
+		if !verifyPassword(acc.Password, pwd) {
 			return nil, "", false
 		}
 		return acc, acc.Name, true
@@ -71,12 +68,13 @@ func davPaths(r *http.Request) (string, bool) {
 	return p, true
 }
 
-func (s *Server) davResolve(urlPath string) (string, bool) {
-	osPath, ok := s.resolve(urlPath)
+func (s *Server) davResolve(acc *Account, urlPath string) (string, bool) {
+	roots := s.cfg.rootsForAcc(acc)
+	osPath, ok := resolveIn(roots, urlPath)
 	if !ok {
 		return "", false
 	}
-	if osPath != "" && (s.isDeniedPath(osPath) || !s.insideAnyRoot(osPath)) {
+	if osPath != "" && (s.isDeniedPath(osPath) || !insideAny(roots, osPath)) {
 		return "", false
 	}
 	return osPath, true
@@ -154,7 +152,8 @@ func escXML(s string) string {
 }
 
 func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, acc *Account, urlPath string) {
-	osPath, ok := s.davResolve(urlPath)
+	roots := s.cfg.rootsForAcc(acc)
+	osPath, ok := s.davResolve(acc, urlPath)
 	if !ok {
 		davErr(w, "invalid path", http.StatusBadRequest)
 		return
@@ -166,13 +165,13 @@ func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, acc *Accoun
 
 	var props []davProp
 	if osPath == "" {
-		// 多根：虚拟顶层，列出各个共享根
-		for _, root := range s.Roots {
+		// 多根：虚拟顶层，列出各个根
+		for _, root := range roots {
 			st, err := os.Stat(root)
 			if err != nil || s.davMask(acc, root)&PermR == 0 {
 				continue
 			}
-			props = append(props, davPropOf(davHref("/"+filepath.Base(root)), st))
+			props = append(props, davPropOf(davHref("/"+rootName(root)), st))
 		}
 		writeDavPropfind(w, props)
 		return
@@ -197,7 +196,7 @@ func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, acc *Accoun
 				if err != nil || s.isDeniedName(e.Name()) || s.isHidden(e.Name()) {
 					continue
 				}
-				if fi.Mode()&os.ModeSymlink != 0 && !s.insideAnyRoot(child) {
+				if fi.Mode()&os.ModeSymlink != 0 && !insideAny(roots, child) {
 					continue
 				}
 				if s.davMask(acc, child)&PermR == 0 {
@@ -211,7 +210,7 @@ func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, acc *Accoun
 }
 
 func (s *Server) davGet(w http.ResponseWriter, r *http.Request, acc *Account, urlPath string) {
-	osPath, ok := s.davResolve(urlPath)
+	osPath, ok := s.davResolve(acc, urlPath)
 	if !ok || osPath == "" || s.hasHiddenSegment(urlPath) {
 		http.NotFound(w, r)
 		return
@@ -257,7 +256,7 @@ func (s *Server) davPut(w http.ResponseWriter, r *http.Request, acc *Account, ur
 		davErr(w, "invalid path", http.StatusForbidden)
 		return
 	}
-	osPath, ok := s.davResolve(urlPath)
+	osPath, ok := s.davResolve(acc, urlPath)
 	if !ok || osPath == "" {
 		davErr(w, "invalid path", http.StatusBadRequest)
 		return
@@ -311,7 +310,7 @@ func (s *Server) davPut(w http.ResponseWriter, r *http.Request, acc *Account, ur
 		n, err = io.Copy(tmp, r.Body)
 	}
 	_ = n
-	if err != nil || tmp.Close() != nil || !s.insideAnyRoot(osPath) {
+	if err != nil || tmp.Close() != nil || !insideAny(s.cfg.rootsForAcc(acc), osPath) {
 		davErr(w, "write failed", http.StatusInternalServerError)
 		return
 	}
@@ -343,7 +342,7 @@ func (s *Server) davMkcol(w http.ResponseWriter, r *http.Request, acc *Account, 
 		davErr(w, "invalid path", http.StatusForbidden)
 		return
 	}
-	osPath, ok := s.davResolve(urlPath)
+	osPath, ok := s.davResolve(acc, urlPath)
 	if !ok || osPath == "" {
 		davErr(w, "invalid path", http.StatusBadRequest)
 		return
@@ -369,7 +368,7 @@ func (s *Server) davDelete(w http.ResponseWriter, r *http.Request, acc *Account,
 		davErr(w, "refuse to delete root", http.StatusForbidden)
 		return
 	}
-	osPath, ok := s.davResolve(urlPath)
+	osPath, ok := s.davResolve(acc, urlPath)
 	if !ok || osPath == "" {
 		davErr(w, "invalid path", http.StatusBadRequest)
 		return
@@ -406,8 +405,8 @@ func (s *Server) davRemoveAll(p string) error {
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return os.Remove(p)
 	}
-	// 目录联接在 Windows 上也可能是目录形态：真实路径跑出共享根就只删链接
-	if !s.insideAnyRoot(p) {
+	// 目录联接在 Windows 上也可能是目录形态：真实路径跑出所有根就只删链接
+	if !insideAny(s.allRoots(), p) {
 		return os.Remove(p)
 	}
 	ents, err := os.ReadDir(p)
@@ -459,7 +458,7 @@ func (s *Server) davCopyMove(w http.ResponseWriter, r *http.Request, acc *Accoun
 		davErr(w, "invalid source", http.StatusForbidden)
 		return
 	}
-	srcPath, ok := s.davResolve(srcURL)
+	srcPath, ok := s.davResolve(acc, srcURL)
 	if !ok || srcPath == "" {
 		davErr(w, "invalid source", http.StatusBadRequest)
 		return
@@ -478,7 +477,7 @@ func (s *Server) davCopyMove(w http.ResponseWriter, r *http.Request, acc *Accoun
 		davErr(w, "invalid destination", http.StatusBadRequest)
 		return
 	}
-	dstPath, ok := s.davResolve(dstURL)
+	dstPath, ok := s.davResolve(acc, dstURL)
 	if !ok || dstPath == "" {
 		davErr(w, "invalid destination", http.StatusBadRequest)
 		return

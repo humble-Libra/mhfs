@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="/asset/app.css">
 </head>
 
-<body data-folder-zip="{{.FolderZip}}" data-max-upload="{{.MaxUpload}}" data-image-preview="{{.ImagePreview}}">
+<body data-folder-zip="{{.FolderZip}}" data-max-upload="{{.MaxUpload}}" data-image-preview="{{.ImagePreview}}" data-user="{{with .User}}{{.}}{{end}}">
 
 <!-- 图标：本项目自绘的 SVG 符号，按 id 引用，不加载任何图标字体 -->
 <svg class="sprite" aria-hidden="true" focusable="false">
@@ -99,6 +99,7 @@
         </div>
 
         <button class="btn" id="themeBtn" type="button" title="切换主题">☀</button>
+        {{if .Admin}}<a class="btn" href="/admin" title="账户与权限管理" data-i18n="Admin">管理</a>{{end}}
         <button class="btn" id="userBtn" type="button">登录</button>
     </div>
 

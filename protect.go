@@ -84,11 +84,12 @@ func (s *Server) isProtectedEntry(name string, fi os.FileInfo) bool {
 	return s.isDeniedName(name) || s.isProtectedFile(fi)
 }
 
-// relToRoot 返回 osPath 相对其所属共享根目录的路径
+// relToRoot 返回 osPath 相对其所属根目录的路径。
+// 用全量根（全局 + 每个用户的自定义根），否则用户根里的保护名单会失效。
 func (s *Server) relToRoot(osPath string) (string, bool) {
 	clean := filepath.Clean(osPath)
 	lower := strings.ToLower(clean)
-	for _, r := range s.Roots {
+	for _, r := range s.allRoots() {
 		rc := filepath.Clean(r)
 		if strings.EqualFold(clean, rc) {
 			return "", true
@@ -108,12 +109,13 @@ func (s *Server) isDeniedPath(osPath string) bool {
 	if osPath == "" {
 		return false
 	}
-	if s.confInfo != nil || s.logInfo != nil {
-		if fi, err := os.Stat(osPath); err == nil && s.isProtectedFile(fi) {
-			return true
-		}
+	clean := filepath.Clean(osPath)
+	// 绝对路径里任何一段命中内置保护都拒绝。
+	// 否则把根目录直接设为 ~/.ssh 这种，relToRoot 算出来是空串，逐段检查就漏了。
+	if s.isProtectedAbsPath(clean) {
+		return true
 	}
-	rel, ok := s.relToRoot(osPath)
+	rel, ok := s.relToRoot(clean)
 	if !ok {
 		return false
 	}
@@ -122,6 +124,29 @@ func (s *Server) isDeniedPath(osPath string) bool {
 			continue
 		}
 		if s.isDeniedName(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// isProtectedAbsPath 只看绝对路径段与文件身份，不读根列表，
+// 因此可以在持有 cfg.mu 写锁时安全调用（isDeniedPath 会读锁，写锁下会死锁）。
+func (s *Server) isProtectedAbsPath(osPath string) bool {
+	if osPath == "" {
+		return false
+	}
+	clean := filepath.Clean(osPath)
+	for _, seg := range strings.Split(clean, string(os.PathSeparator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if s.isProtectedName(seg) {
+			return true
+		}
+	}
+	if s.confInfo != nil || s.logInfo != nil {
+		if fi, err := os.Stat(clean); err == nil && s.isProtectedFile(fi) {
 			return true
 		}
 	}
