@@ -31,21 +31,99 @@ type confKeySpec struct {
 	set     func(*Config, string) error
 }
 
-var confKeySpecs = []confKeySpec{
-	{
-		Key: "port", Label: "监听端口", Kind: kNumber, Restart: true,
-		Usage: "1-65535；1024 以下在 Linux 需 root",
-		get:   func(c *Config) string { return strconv.Itoa(c.Port) },
+// 下面四个构造器把"读字段 / 校验 / 写字段"的样板收敛到一处，表里只留声明
+func intSpec(key, label, usage string, restart bool, p func(*Config) *int, lo, hi int) confKeySpec {
+	return confKeySpec{Key: key, Label: label, Kind: kNumber, Restart: restart, Usage: usage,
+		get: func(c *Config) string { return strconv.Itoa(*p(c)) },
 		set: func(c *Config, v string) error {
-			n, err := atoiRange(v, 1, 65535)
+			n, err := atoiRange(v, lo, hi)
 			if err != nil {
 				return err
 			}
-			c.Port = n
+			*p(c) = n
 			return nil
-		},
-	},
-	{
+		}}
+}
+
+func boolSpec(key, label, usage string, restart bool, p func(*Config) *bool) confKeySpec {
+	return confKeySpec{Key: key, Label: label, Kind: kSwitch, Restart: restart, Usage: usage,
+		get: func(c *Config) string { return boolStr(*p(c)) },
+		set: func(c *Config, v string) error {
+			b, err := parseSwitch(v)
+			if err != nil {
+				return err
+			}
+			*p(c) = b
+			return nil
+		}}
+}
+
+// switchIntSpec 给 file.remove 这类"开关但内部存 0/1"的项用
+func switchIntSpec(key, label, usage string, restart bool, p func(*Config) *int) confKeySpec {
+	return confKeySpec{Key: key, Label: label, Kind: kSwitch, Restart: restart, Usage: usage,
+		get: func(c *Config) string { return boolStr(*p(c) != 0) },
+		set: func(c *Config, v string) error {
+			b, err := parseSwitch(v)
+			if err != nil {
+				return err
+			}
+			if b {
+				*p(c) = 1
+			} else {
+				*p(c) = 0
+			}
+			return nil
+		}}
+}
+
+func textSpec(key, label, usage string, restart bool, p func(*Config) *string, required, mustExist bool) confKeySpec {
+	return confKeySpec{Key: key, Label: label, Kind: kText, Restart: restart, Usage: usage,
+		get: func(c *Config) string { return *p(c) },
+		set: func(c *Config, v string) error {
+			v = strings.TrimSpace(v)
+			if required && v == "" {
+				return fmt.Errorf("值不能为空")
+			}
+			if mustExist && v != "" {
+				if _, err := os.Stat(v); err != nil {
+					return fmt.Errorf("文件不存在: %s", v)
+				}
+			}
+			*p(c) = v
+			return nil
+		}}
+}
+
+func listSpec(key, label, usage string, restart bool, p func(*Config) *[]string) confKeySpec {
+	return confKeySpec{Key: key, Label: label, Kind: kList, Restart: restart, Usage: usage,
+		get: func(c *Config) string { return strings.Join(*p(c), "|") },
+		set: func(c *Config, v string) error {
+			*p(c) = splitList(v)
+			return nil
+		}}
+}
+
+func enumSpec(key, label, usage string, restart bool, p func(*Config) *string) confKeySpec {
+	return confKeySpec{Key: key, Label: label, Kind: kEnum, Restart: restart, Usage: usage,
+		get: func(c *Config) string { return *p(c) },
+		set: func(c *Config, v string) error {
+			b, err := parseSwitch(v)
+			if err != nil {
+				return err
+			}
+			if b {
+				*p(c) = "enable"
+			} else {
+				*p(c) = "disable"
+			}
+			return nil
+		}}
+}
+
+var confKeySpecs = []confKeySpec{
+	intSpec("port", "监听端口", "1-65535；1024 以下在 Linux 需 root", true,
+		func(c *Config) *int { return &c.Port }, 1, 65535),
+	{ // path 要多做一步：拆开后逐个确认目录存在
 		Key: "path", Label: "共享目录", Kind: kList,
 		Usage: `多个用 | 分隔，如 D:\share|E:\pub`,
 		get:   func(c *Config) string { return strings.Join(c.RootPaths, "|") },
@@ -63,170 +141,34 @@ var confKeySpecs = []confKeySpec{
 			return nil
 		},
 	},
-	{
-		Key: "allow", Label: "IP 白名单", Kind: kList, Restart: true,
-		Usage: "留空=不限制；支持 192.168.1.0/24 与单个 IP",
-		get:   func(c *Config) string { return strings.Join(c.Allow, "|") },
-		set: func(c *Config, v string) error {
-			c.Allow = splitList(v)
-			return nil
-		},
-	},
-	{
-		Key: "log", Label: "操作日志目录", Kind: kText, Restart: true,
-		Usage: "留空=不记日志；改动需重启程序才生效",
-		get:   func(c *Config) string { return c.LogDir },
-		set: func(c *Config, v string) error {
-			c.LogDir = strings.TrimSpace(v)
-			return nil
-		},
-	},
-	{
-		Key: "html.title", Label: "页面标题", Kind: kText,
-		Usage: "浏览器标签与页面头部显示的文字",
-		get:   func(c *Config) string { return c.HTMLTitle },
-		set: func(c *Config, v string) error {
-			if strings.TrimSpace(v) == "" {
-				return fmt.Errorf("值不能为空")
-			}
-			c.HTMLTitle = v
-			return nil
-		},
-	},
-	{
-		Key: "html.notice", Label: "页面公告", Kind: kText,
-		Usage: "显示在页面顶部的提示条；留空=不显示",
-		get:   func(c *Config) string { return c.HTMLNotice },
-		set: func(c *Config, v string) error {
-			c.HTMLNotice = strings.TrimSpace(v)
-			return nil
-		},
-	},
-	{
-		Key: "image.preview", Label: "图片预览", Kind: kSwitch,
-		Usage: "false=图片不再内联预览，点击直接下载",
-		get:   func(c *Config) string { return boolStr(c.ImagePreview) },
-		set: func(c *Config, v string) error {
-			b, err := parseSwitch(v)
-			if err != nil {
-				return err
-			}
-			c.ImagePreview = b
-			return nil
-		},
-	},
-	{
-		Key: "folder.download", Label: "目录打包下载", Kind: kEnum,
-		Usage: "enable=允许下载整个目录 zip；disable=关闭",
-		get:   func(c *Config) string { return c.FolderDownload },
-		set: func(c *Config, v string) error {
-			b, err := parseSwitch(v)
-			if err != nil {
-				return err
-			}
-			if b {
-				c.FolderDownload = "enable"
-			} else {
-				c.FolderDownload = "disable"
-			}
-			return nil
-		},
-	},
-	{
-		Key: "file.remove", Label: "允许网页删除", Kind: kSwitch,
-		Usage: "false=禁止通过网页删除文件与目录",
-		get:   func(c *Config) string { return boolStr(c.FileRemove != 0) },
-		set: func(c *Config, v string) error {
-			b, err := parseSwitch(v)
-			if err != nil {
-				return err
-			}
-			if b {
-				c.FileRemove = 1
-			} else {
-				c.FileRemove = 0
-			}
-			return nil
-		},
-	},
-	{
-		Key: "max.upload", Label: "单次上传上限", Kind: kNumber,
-		Usage: "单位 MB；0=不限制",
-		get:   func(c *Config) string { return strconv.Itoa(c.MaxUpload) },
-		set: func(c *Config, v string) error {
-			n, err := atoiRange(v, 0, 1<<20)
-			if err != nil {
-				return err
-			}
-			c.MaxUpload = n
-			return nil
-		},
-	},
-	{
-		Key: "session.timeout", Label: "会话超时", Kind: kNumber,
-		Usage: "单位分钟，登录后多久需要重新登录",
-		get:   func(c *Config) string { return strconv.Itoa(c.SessionTimeout) },
-		set: func(c *Config, v string) error {
-			n, err := atoiRange(v, 1, 100000)
-			if err != nil {
-				return err
-			}
-			c.SessionTimeout = n
-			return nil
-		},
-	},
-	{
-		Key: "hidden", Label: "隐藏规则", Kind: kList,
-		Usage: "名称通配符，用 | 分隔，如 *.log|secret*",
-		get:   func(c *Config) string { return strings.Join(c.Hidden, "|") },
-		set: func(c *Config, v string) error {
-			c.Hidden = splitList(v)
-			return nil
-		},
-	},
-	{
-		Key: "expose.ini", Label: "共享 .ini 文件", Kind: kSwitch,
-		Usage: "true=允许列出/下载 ini；配置文件本体始终屏蔽",
-		get:   func(c *Config) string { return boolStr(c.ExposeINI) },
-		set: func(c *Config, v string) error {
-			b, err := parseSwitch(v)
-			if err != nil {
-				return err
-			}
-			c.ExposeINI = b
-			return nil
-		},
-	},
-	{
-		Key: "ssl.cert", Label: "SSL 证书", Kind: kText, Restart: true,
-		Usage: "证书文件路径；与 ssl.key 同时给出才启用 HTTPS",
-		get:   func(c *Config) string { return c.SSLCert },
-		set: func(c *Config, v string) error {
-			v = strings.TrimSpace(v)
-			if v != "" {
-				if _, err := os.Stat(v); err != nil {
-					return fmt.Errorf("文件不存在: %s", v)
-				}
-			}
-			c.SSLCert = v
-			return nil
-		},
-	},
-	{
-		Key: "ssl.key", Label: "SSL 私钥", Kind: kText, Restart: true,
-		Usage: "私钥文件路径；与 ssl.cert 同时给出才启用 HTTPS",
-		get:   func(c *Config) string { return c.SSLKey },
-		set: func(c *Config, v string) error {
-			v = strings.TrimSpace(v)
-			if v != "" {
-				if _, err := os.Stat(v); err != nil {
-					return fmt.Errorf("文件不存在: %s", v)
-				}
-			}
-			c.SSLKey = v
-			return nil
-		},
-	},
+	listSpec("allow", "IP 白名单", "留空=不限制；支持 192.168.1.0/24 与单个 IP", true,
+		func(c *Config) *[]string { return &c.Allow }),
+	textSpec("log", "操作日志目录", "留空=不记日志；改动需重启程序才生效", true,
+		func(c *Config) *string { return &c.LogDir }, false, false),
+	textSpec("html.title", "页面标题", "浏览器标签与页面头部显示的文字", false,
+		func(c *Config) *string { return &c.HTMLTitle }, true, false),
+	textSpec("html.notice", "页面公告", "显示在页面顶部的提示条；留空=不显示", false,
+		func(c *Config) *string { return &c.HTMLNotice }, false, false),
+	boolSpec("image.preview", "图片预览", "false=图片不再内联预览，点击直接下载", false,
+		func(c *Config) *bool { return &c.ImagePreview }),
+	enumSpec("folder.download", "目录打包下载", "enable=允许下载整个目录 zip；disable=关闭", false,
+		func(c *Config) *string { return &c.FolderDownload }),
+	switchIntSpec("file.remove", "允许网页删除", "false=禁止通过网页删除文件与目录", false,
+		func(c *Config) *int { return &c.FileRemove }),
+	intSpec("max.upload", "单次上传上限", "单位 MB；0=不限制", false,
+		func(c *Config) *int { return &c.MaxUpload }, 0, 1<<20),
+	intSpec("session.timeout", "会话超时", "单位分钟，登录后多久需要重新登录", false,
+		func(c *Config) *int { return &c.SessionTimeout }, 1, 100000),
+	listSpec("hidden", "隐藏规则", "名称通配符，用 | 分隔，如 *.log|secret*", false,
+		func(c *Config) *[]string { return &c.Hidden }),
+	boolSpec("expose.ini", "共享 .ini 文件", "true=允许列出/下载 ini；配置文件本体始终屏蔽", false,
+		func(c *Config) *bool { return &c.ExposeINI }),
+	textSpec("ssl.cert", "SSL 证书", "证书文件路径；与 ssl.key 同时给出才启用 HTTPS", true,
+		func(c *Config) *string { return &c.SSLCert }, false, true),
+	textSpec("ssl.key", "SSL 私钥", "私钥文件路径；与 ssl.cert 同时给出才启用 HTTPS", true,
+		func(c *Config) *string { return &c.SSLKey }, false, true),
+	textSpec("lang", "界面语言", "zh=中文 en=英文 auto=跟随浏览器", false,
+		func(c *Config) *string { return &c.Lang }, false, false),
 }
 
 func boolStr(b bool) string {

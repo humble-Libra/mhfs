@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"errors"
 	"flag"
 	"fmt"
 	"html/template"
@@ -19,7 +20,7 @@ import (
 	"time"
 )
 
-//go:embed asset
+//go:embed asset/app.css asset/app.js asset/favicon.svg
 var assetFS embed.FS
 
 //go:embed web
@@ -29,16 +30,23 @@ var webFS embed.FS
 // 本地直接 go build 时显示 dev
 var version = "dev"
 
+// commit / buildTime 同样由 CI 注入，便于用户反馈问题时对上版本
+var (
+	commit    = "none"
+	buildTime = "unknown"
+)
+
 type Server struct {
-	cfg     *Config
-	Roots   []string
-	logMu   sync.Mutex
-	logFile *os.File
-	tpl     *template.Template
-	guard   *loginGuard
-	handler http.Handler
-	srvMu   sync.Mutex
-	srv     *http.Server
+	cfg        *Config
+	Roots      []string
+	logMu      sync.Mutex
+	logFile    *os.File
+	tpl        *template.Template
+	guard      *loginGuard
+	shareGuard *loginGuard
+	handler    http.Handler
+	srvMu      sync.Mutex
+	srv        *http.Server
 
 	confAbs  string      // 配置文件绝对路径，永不对外暴露
 	logAbs   string      // 运行日志绝对路径，永不对外暴露
@@ -54,7 +62,7 @@ func (s *Server) start() error {
 	if err != nil && s.cfg.Port == 80 {
 		// 80 端口无权限或被占用时退到 8080，避免默认配置直接起不来
 		if ln2, err2 := net.Listen("tcp", ":8080"); err2 == nil {
-			fmt.Printf("端口 80 无法监听（%v），已改用 8080\n", err)
+			fmt.Printf(tr("端口 80 无法监听（%v），已改用 8080\n"), err)
 			ln, err = ln2, nil
 			s.cfg.Port = 8080
 		}
@@ -101,7 +109,7 @@ func (s *Server) restart() error {
 // consoleIsOurs / pauseIfDoubleClick 见 platform.go 与 platform_windows.go / platform_other.go
 
 func fatal(msg string) {
-	fmt.Fprintf(os.Stderr, "\n[错误] %s\n", msg)
+	fmt.Fprintf(os.Stderr, "\n"+T("[错误] %s\n", "[error] %s\n"), tr(msg))
 	pauseIfDoubleClick()
 	os.Exit(1)
 }
@@ -109,20 +117,22 @@ func fatal(msg string) {
 func usage() {
 	out := flag.CommandLine.Output()
 	fmt.Fprintf(out, "MINI FILE %s\n\n", version)
-	fmt.Fprintf(out, "用法: %s [选项]\n\n", os.Args[0])
-	fmt.Fprintf(out, "选项:\n")
+	fmt.Fprintf(out, T("用法: %s [选项]\n\n", "usage: %s [options]\n\n"), os.Args[0])
+	fmt.Fprintf(out, T("选项:\n", "options:\n"))
 	flag.PrintDefaults()
-	fmt.Fprintf(out, "\n示例:\n")
-	fmt.Fprintf(out, "  %s                      共享当前目录，监听 80 端口，并进入管理控制台\n", os.Args[0])
+	fmt.Fprintf(out, T("\n示例:\n", "\nexamples:\n"))
+	fmt.Fprintf(out, T("  %s                      共享当前目录，监听 80 端口，并进入管理控制台\n",
+		"  %s                      share the current dir on port 80 and open the console\n"), os.Args[0])
 	fmt.Fprintf(out, "  %s -path \"D:\\share\" -port 8080\n", os.Args[0])
-	fmt.Fprintf(out, "  %s -file mini-file.ini   使用配置文件\n", os.Args[0])
-	fmt.Fprintf(out, "\n启动后在控制台输入 help 可随时修改密码、增删用户、调整端口与权限。\n")
+	fmt.Fprintf(out, T("  %s -file mini-file.ini   使用配置文件\n", "  %s -file mini-file.ini   use a config file\n"), os.Args[0])
+	fmt.Fprintf(out, T("\n启动后在控制台输入 help 可随时修改密码、增删用户、调整端口与权限。\n",
+		"\nAfter startup, type help in the console to manage passwords, users, ports and permissions.\n"))
 }
 
 func main() {
 	var confFile, confPath string
 	var port uint
-	var showVer, forceConsole bool
+	var showVer, forceConsole, autoOpen bool
 
 	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	flag.CommandLine.SetOutput(os.Stdout)
@@ -131,6 +141,7 @@ func main() {
 	flag.UintVar(&port, "port", 80, "HTTP listening port.")
 	flag.BoolVar(&showVer, "version", false, "Print version.")
 	flag.BoolVar(&forceConsole, "console", false, "Force the interactive console (no terminal detected).")
+	flag.BoolVar(&autoOpen, "open", true, "Open the browser after startup.")
 	flag.Usage = usage
 
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
@@ -178,14 +189,20 @@ func main() {
 			cfg.RootPaths = splitPaths(confPath)
 		}
 	})
+	// 语言：配置文件优先，auto 时看系统环境变量
+	if cfg.Lang == "" {
+		cfg.Lang = "auto"
+	}
+	setLang(resolveLang(cfg.Lang, os.Getenv("LANG")+" "+os.Getenv("LC_ALL")))
+
 	for _, r := range cfg.RootPaths {
 		st, err := os.Stat(r)
 		if err != nil || !st.IsDir() {
-			fatal(fmt.Sprintf("共享目录不可用: %s", r))
+			fatal(fmt.Sprintf(tr("共享目录不可用: %s"), r))
 		}
 	}
 
-	s := &Server{cfg: cfg, Roots: cfg.RootPaths, guard: newLoginGuard(), allowINI: cfg.ExposeINI}
+	s := &Server{cfg: cfg, Roots: cfg.RootPaths, guard: newLoginGuard(), shareGuard: newLoginGuard(), allowINI: cfg.ExposeINI}
 	if cfg.ConfFile != "" {
 		if abs, err := filepath.Abs(cfg.ConfFile); err == nil {
 			s.confAbs = abs
@@ -211,13 +228,11 @@ func main() {
 
 	tpl, err := template.ParseFS(webFS, "web/index.html")
 	if err != nil {
-		fatal("页面模板加载失败: " + err.Error())
+		fatal(tr("页面模板加载失败: ") + err.Error())
 	}
 	s.tpl = tpl
 
-	warnRulePaths(cfg)
-	warnWeakAccounts(cfg)
-	warnAllow(cfg)
+	warnStartup(cfg)
 	warnIfConfExposed(s)
 
 	sub, err := fs.Sub(assetFS, "asset")
@@ -229,6 +244,7 @@ func main() {
 	mux.Handle("/asset/", http.StripPrefix("/asset/", http.FileServer(http.FS(sub))))
 	mux.HandleFunc("/webdav/", s.handleWebdav)
 	mux.HandleFunc("/webdav", s.handleWebdav)
+	mux.HandleFunc("/s", s.handleShare)
 	mux.HandleFunc("/", s.handleIndex)
 
 	s.handler = s.allowFilter(s.secureHeaders(mux))
@@ -237,29 +253,46 @@ func main() {
 		if strings.Contains(err.Error(), "Only one usage of each socket address") ||
 			strings.Contains(err.Error(), "address already in use") ||
 			strings.Contains(err.Error(), "通常每个套接字地址") {
-			fatal(fmt.Sprintf("端口 %d 已被占用，请用 -port 换一个端口", cfg.Port))
+			fatal(fmt.Sprintf(tr("端口 %d 已被占用，请用 -port 换一个端口"), cfg.Port))
 		}
 		if strings.Contains(err.Error(), "Access is denied") || strings.Contains(err.Error(), "拒绝访问") {
-			fatal(fmt.Sprintf("端口 %d 无权限监听，请换用 1024 以上的端口", cfg.Port))
+			fatal(fmt.Sprintf(tr("端口 %d 无权限监听，请换用 1024 以上的端口"), cfg.Port))
 		}
-		fatal("服务启动失败: " + err.Error())
+		fatal(tr("服务启动失败: ") + err.Error())
 	}
 	printBanner(cfg)
 
+	// 自动开浏览器：交互模式下等"要不要创建管理员"那一问结束再开，
+	// 否则用户还没回答，窗口就被浏览器盖住了；无头 Linux 直接跳过。
+	interactive := interactiveStdin() || forceConsole
+	openBrowser := func() {
+		if !autoOpen {
+			return
+		}
+		if err := openURL(fmt.Sprintf("http://127.0.0.1:%d", cfg.Port)); err != nil {
+			if errors.Is(err, errNoGUI) {
+				fmt.Println("  " + tr("未检测到图形界面，已跳过自动打开浏览器"))
+				return
+			}
+			fmt.Println(tr("  未能自动打开浏览器，请手动访问上面的地址"))
+		}
+	}
+
 	// 交互控制台：可在服务运行时随时改密码、建用户、改配置
-	if interactiveStdin() || forceConsole {
-		runConsole(s, s.shutdown)
-		fmt.Println("服务已停止")
+	if interactive {
+		runConsole(s, s.shutdown, openBrowser)
+		fmt.Println(tr("服务已停止"))
 		return
 	}
 
-	// 无终端（管道/服务方式启动）：等信号退出
+	// 无终端（管道/服务方式启动）：先开浏览器，再等信号退出
+	openBrowser()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
-	fmt.Println("\n正在停止服务...")
+	fmt.Println(tr("\n正在停止服务..."))
 	s.shutdown()
-	fmt.Println("服务已停止")
+	fmt.Println(tr("服务已停止"))
 }
 
 func printBanner(cfg *Config) {
@@ -268,22 +301,26 @@ func printBanner(cfg *Config) {
 	fmt.Printf("              MINI FILE %s \n", version)
 	fmt.Println("          Tiny HTTP file server for LAN ")
 	fmt.Println("**************************************************")
-	fmt.Printf("   Shared path:\t%s\n", strings.ToUpper(strings.Join(cfg.RootPaths, " | ")))
-	fmt.Printf("Listening port:\t%d\n", cfg.Port)
+	fmt.Printf("   "+T("共享目录", "Shared path")+":\t%s\n", strings.ToUpper(strings.Join(cfg.RootPaths, " | ")))
+	fmt.Printf(T("监听端口", "Listening port")+":\t%d\n", cfg.Port)
+	if commit != "none" {
+		fmt.Printf("       "+T("构建", "Build")+":\t%s  %s\n", commit, buildTime)
+	}
 	if cfg.ConfFile != "" {
-		fmt.Printf("   Config file:\t%s\n", cfg.ConfFile)
+		fmt.Printf("   "+T("配置文件", "Config file")+":\t%s\n", cfg.ConfFile)
 	}
 	ips := localIPs()
 	if len(ips) > 0 {
-		fmt.Printf("      Websites:\thttp://%s:%d\n", ips[0], cfg.Port)
+		fmt.Printf("      "+T("访问地址", "Websites")+":\thttp://%s:%d\n", ips[0], cfg.Port)
 		for _, ip := range ips[1:] {
 			fmt.Printf("               \thttp://%s:%d\n", ip, cfg.Port)
 		}
 	}
 	fmt.Printf("   Webdav URLs:\thttp://%s:%d/webdav\n", firstOr(ips, "127.0.0.1"), cfg.Port)
-	fmt.Printf("    Local URL:\thttp://127.0.0.1:%d\n", cfg.Port)
+	fmt.Printf("    "+T("本机地址", "Local URL")+":\thttp://127.0.0.1:%d\n", cfg.Port)
 	fmt.Println()
-	fmt.Println("  浏览器打开上面的地址即可访问；控制台输入 help 管理账户与配置，quit 停止服务。")
+	fmt.Println(T("  浏览器打开上面的地址即可访问；控制台输入 help 管理账户与配置，quit 停止服务。",
+		"  Open the URL above in a browser; type help in the console to manage accounts, quit to stop."))
 	fmt.Println()
 }
 
@@ -303,13 +340,12 @@ func warnIfConfExposed(s *Server) {
 	fmt.Println()
 }
 
-// warnRulePaths rule.* 只接受标准的绝对路径；写成 URL 风格（/share/x、C:/share/x）
-// 会静默失效——"以为限制了其实没限制"必须启动时点出来
-func warnRulePaths(cfg *Config) {
-	var bad [][3]string
+// warnStartup 启动时把"写了但不生效"的配置点出来：
+// rule.* 路径不是标准绝对路径会静默失效，空密码账户任何人都能登录，allow 全非法则全部 403
+func warnStartup(cfg *Config) {
 	for _, name := range cfg.Order {
-		acc, ok := cfg.Accounts[name]
-		if !ok {
+		acc := cfg.Accounts[name]
+		if acc == nil {
 			continue
 		}
 		for k, list := range acc.Rules {
@@ -317,69 +353,36 @@ func warnRulePaths(cfg *Config) {
 				continue
 			}
 			for _, p := range list {
-				broken := !filepath.IsAbs(p)
-				if runtime.GOOS == "windows" && strings.ContainsRune(p, '/') {
-					broken = true
-				}
-				if broken {
-					bad = append(bad, [3]string{name, k, p})
+				if !filepath.IsAbs(p) || (runtime.GOOS == "windows" && strings.ContainsRune(p, '/')) {
+					fmt.Printf("   [警告] [%s] rule.%s 的路径 %q 不是标准绝对路径，该规则不会生效\n", name, k, p)
 				}
 			}
 		}
 	}
-	if len(bad) == 0 {
-		return
-	}
-	for _, b := range bad {
-		fmt.Printf("   [警告] [%s] rule.%s 的路径 %q 不是标准绝对路径，该规则不会生效\n", b[0], b[1], b[2])
-	}
-	fmt.Println()
-}
-
-// warnWeakAccounts 空密码账户能被任何人以该用户名直接登录，启动时点明
-func warnWeakAccounts(cfg *Config) {
-	var open []string
-	cfg.mu.RLock()
 	for name, a := range cfg.Accounts {
-		if a == nil || strings.EqualFold(name, "guest") {
-			continue
-		}
-		if a.Password == "" {
-			open = append(open, a.Name+"("+strings.Join(a.Rules["default"], "|")+")")
+		if a != nil && !strings.EqualFold(name, "guest") && a.Password == "" {
+			fmt.Printf("   [警告] 账户 %s 没有密码，任何人都能直接登录；用 passwd 设置密码\n", name)
 		}
 	}
-	cfg.mu.RUnlock()
-	for _, x := range open {
-		fmt.Printf("   [警告] 账户 %s 没有密码，任何人都能直接登录；用 passwd 设置密码\n", x)
-	}
-	if len(open) > 0 {
-		fmt.Println()
-	}
-}
-
-// warnAllow allow 名单里写了但解析不出来的项会让所有请求被拒，必须先说清楚
-func warnAllow(cfg *Config) {
-	if len(cfg.Allow) == 0 {
-		return
-	}
-	valid := 0
-	for _, a := range cfg.Allow {
-		if strings.Contains(a, "/") {
-			if _, _, err := net.ParseCIDR(a); err == nil {
+	if len(cfg.Allow) > 0 {
+		valid := 0
+		for _, a := range cfg.Allow {
+			var ok bool
+			if strings.Contains(a, "/") {
+				_, _, err := net.ParseCIDR(a)
+				ok = err == nil
+			} else {
+				ok = net.ParseIP(a) != nil
+			}
+			if ok {
 				valid++
 			} else {
-				fmt.Printf("   [警告] allow 里的 %q 不是合法网段，已忽略\n", a)
+				fmt.Printf("   [警告] allow 里的 %q 不是合法地址，已忽略\n", a)
 			}
-			continue
 		}
-		if net.ParseIP(a) != nil {
-			valid++
-		} else {
-			fmt.Printf("   [警告] allow 里的 %q 不是合法 IP，已忽略\n", a)
+		if valid == 0 {
+			fmt.Println("   [警告] allow 名单里没有任何有效 IP，所有请求都会被拒绝（403）")
 		}
-	}
-	if valid == 0 {
-		fmt.Println("   [警告] allow 名单里没有任何有效 IP，所有请求都会被拒绝（403）")
 	}
 	fmt.Println()
 }
@@ -391,11 +394,10 @@ func firstOr(a []string, def string) string {
 	return def
 }
 
-func localIPs() []string {
-	var out []string
+func localIPs() (out []string) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return out
+		return nil
 	}
 	for _, i := range ifaces {
 		if i.Flags&net.FlagUp == 0 || i.Flags&net.FlagLoopback != 0 {
@@ -406,8 +408,8 @@ func localIPs() []string {
 			continue
 		}
 		for _, a := range addrs {
-			if ipnet, ok := a.(*net.IPNet); ok && ipnet.IP.To4() != nil {
-				out = append(out, ipnet.IP.String())
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+				out = append(out, n.IP.String())
 			}
 		}
 	}
@@ -482,10 +484,16 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// 语言按浏览器逐请求决定，切换语言不用重启，也不影响其他人的控制台
+	lang := resolveLang(s.cfg.Lang, r.Header.Get("Accept-Language"))
 	s.tpl.ExecuteTemplate(w, "index.html", map[string]interface{}{
 		"Title":        s.cfg.HTMLTitle,
 		"Notice":       s.cfg.HTMLNotice,
+		"Lang":         lang,
 		"Version":      version,
+		"Commit":       commit,
+		"BuildTime":    buildTime,
+		"FirstRun":     len(s.cfg.Accounts) == 0,
 		"FolderZip":    strings.EqualFold(s.cfg.FolderDownload, "enable"),
 		"MaxUpload":    s.cfg.MaxUpload, // MB，0 表示不限制
 		"ImagePreview": s.cfg.ImagePreview,

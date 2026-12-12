@@ -36,6 +36,8 @@ type Config struct {
 	MaxUpload      int      // 单请求上传上限（MB），0 表示不限制
 	Hidden         []string // 列表中隐藏的名称/通配符
 	ExposeINI      bool     // 允许共享 .ini 文件（默认关闭，防止配置里的口令泄露）
+	Lang           string   // 界面语言：zh / en / auto（auto 跟随浏览器 Accept-Language）
+	ShareSecret    string   // 分享链接签名密钥，首次创建分享时生成并写入 ini
 	Accounts       map[string]*Account
 	Order          []string
 	ConfFile       string
@@ -52,6 +54,7 @@ func defaultConfig() *Config {
 		MaxUpload:      2048,
 		Accounts:       map[string]*Account{},
 		HTMLTitle:      "Mini File",
+		Lang:           "auto",
 	}
 }
 
@@ -126,61 +129,36 @@ func loadConfig(path string, cfg *Config) error {
 			}
 			continue
 		}
+		if key == "share.secret" {
+			cfg.ShareSecret = val
+			continue
+		}
 
 		if skipSection {
 			continue
 		}
 
 		if section == "" {
+			// 全局键统一走 confKeySpecs，避免"ini 能写、控制台不认"两套逻辑漂移。
+			// 例外：allow/hidden 支持多行追加；path 不在加载时校验目录（缺目录由启动检查统一报错）；
+			// ssl.* 允许先写路径、后放文件。
 			switch key {
-			case "port":
-				fmt.Sscanf(val, "%d", &cfg.Port)
+			case "allow":
+				cfg.Allow = append(cfg.Allow, splitList(val)...)
+			case "hidden":
+				cfg.Hidden = append(cfg.Hidden, splitList(val)...)
 			case "path":
 				if val != "" {
 					cfg.RootPaths = splitPaths(val)
-				}
-			case "allow":
-				cfg.Allow = append(cfg.Allow, splitList(val)...)
-			case "log":
-				cfg.LogDir = val
-			case "html.title":
-				if val != "" {
-					cfg.HTMLTitle = val
-				}
-			case "html.notice":
-				cfg.HTMLNotice = val
-			case "image.preview":
-				// 兼容 true/1/on/enable，写错时保持默认，不静默变成 false
-				if b, err := parseSwitch(val); err == nil {
-					cfg.ImagePreview = b
-				}
-			case "folder.download":
-				if b, err := parseSwitch(val); err == nil {
-					if b {
-						cfg.FolderDownload = "enable"
-					} else {
-						cfg.FolderDownload = "disable"
-					}
 				}
 			case "ssl.cert":
 				cfg.SSLCert = val
 			case "ssl.key":
 				cfg.SSLKey = val
-			case "session.timeout":
-				fmt.Sscanf(val, "%d", &cfg.SessionTimeout)
-			case "file.remove":
-				// 兼容 1/0 与 true/false
-				if b, err := parseSwitch(val); err == nil {
-					if b {
-						cfg.FileRemove = 1
-					} else {
-						cfg.FileRemove = 0
-					}
+			default:
+				if spec := findConfKey(key); spec != nil {
+					spec.set(cfg, val) // 写法不合法时保留默认值，不静默变成零值
 				}
-			case "max.upload":
-				fmt.Sscanf(val, "%d", &cfg.MaxUpload)
-			case "hidden":
-				cfg.Hidden = append(cfg.Hidden, splitList(val)...)
 			}
 			continue
 		}

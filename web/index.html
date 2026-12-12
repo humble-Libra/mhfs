@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="{{.Lang}}" data-lang="{{.Lang}}" data-theme="dark">
 
 <head>
     <meta charset="utf-8">
@@ -51,6 +51,19 @@
 <div class="shell">
     {{if .Notice}}<div class="notice">{{.Notice}}</div>{{end}}
 
+    {{if .FirstRun}}
+    <div class="welcome" id="welcome">
+        <div>
+            <b data-i18n="First run">首次使用</b>　<span data-i18n="No account yet: anonymous visitors can read, write and delete.">当前还没有账户，匿名用户可以读写删除。</span>
+            <span data-i18n="Run adduser in the console to create an admin; anonymous access then becomes read-only.">建议在控制台执行 <code>adduser</code> 创建管理员，之后匿名将自动降为只读。</span>
+        </div>
+        <div class="welcome-actions">
+            <button class="btn sm" id="welcomeCopy" type="button" data-i18n="Copy URL">复制访问地址</button>
+            <button class="btn sm primary" id="welcomeClose" type="button" data-i18n="Got it">知道了</button>
+        </div>
+    </div>
+    {{end}}
+
     <div class="topbar">
         <div class="brand">
             <svg class="icon icon-lg" aria-hidden="true"><use href="#i-folder"></use></svg>
@@ -59,18 +72,18 @@
 
         <div class="tools" id="tools">
             <label class="btn file-label" title="上传文件">
-                <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>上传文件
+                <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg><span data-i18n="Upload files">上传文件</span>
                 <input id="uploadFileInput" type="file" multiple>
             </label>
             <label class="btn file-label" id="uploadDirBtn" title="上传整个目录">
-                <svg class="icon" aria-hidden="true"><use href="#i-package"></use></svg>上传目录
+                <svg class="icon" aria-hidden="true"><use href="#i-package"></use></svg><span data-i18n="Upload folder">上传目录</span>
                 <input id="uploadDirInput" type="file" webkitdirectory multiple>
             </label>
             <button class="btn" id="createTextBtn" type="button" title="在线新建文本文件">
-                <svg class="icon" aria-hidden="true"><use href="#i-doc"></use></svg>新建文本
+                <svg class="icon" aria-hidden="true"><use href="#i-doc"></use></svg><span data-i18n="New text">新建文本</span>
             </button>
             <button class="btn" id="createDirBtn" type="button">
-                <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg>新建目录
+                <svg class="icon" aria-hidden="true"><use href="#i-folder"></use></svg><span data-i18n="New folder">新建目录</span>
             </button>
         </div>
 
@@ -78,10 +91,10 @@
 
         <div class="search">
             <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
-            <input id="searchText" type="text" placeholder="搜索文件名" autocomplete="off">
+            <input id="searchText" type="text" placeholder="搜索文件名" data-i18n-ph="search filename" autocomplete="off">
             <select id="searchMode" title="搜索范围">
-                <option value="1">当前目录</option>
-                <option value="2">整台服务器</option>
+                <option value="1" data-i18n="This folder">当前目录</option>
+                <option value="2" data-i18n="Whole server">整台服务器</option>
             </select>
         </div>
 
@@ -91,14 +104,21 @@
 
     <nav class="crumb" id="breadcrumb" aria-label="路径"></nav>
 
+    <div class="batchbar" id="batchbar" hidden>
+        <span><span data-i18n="Selected">已选</span> <b id="batchCount">0</b> <span data-i18n="items">项</span></span>
+        <button class="btn sm" id="batchDownload" type="button" data-i18n="Download zip">打包下载</button>
+        <button class="btn sm danger" id="batchDelete" type="button" data-i18n="Delete">删除</button>
+        <button class="btn sm ghost" id="batchClear" type="button" data-i18n="Clear selection">取消选择</button>
+    </div>
+
     <div class="table-wrap">
         <table class="files" id="table">
             <thead>
                 <tr>
-                    <th class="col-name" data-col="0">文件</th>
-                    <th class="col-size" data-col="1">大小</th>
-                    <th class="col-time" data-col="2">修改时间</th>
-                    <th class="col-ops no-sort">操作</th>
+                    <th class="col-name" data-col="0"><input type="checkbox" id="checkAll" title="全选本页" data-i18n-title="select all on this page"> <span data-i18n="Name">文件</span></th>
+                    <th class="col-size" data-col="1" data-i18n="Size">大小</th>
+                    <th class="col-time" data-col="2" data-i18n="Modified">修改时间</th>
+                    <th class="col-ops no-sort" data-i18n="Actions">操作</th>
                 </tr>
             </thead>
             <tbody id="filelist"></tbody>
@@ -106,8 +126,8 @@
     </div>
 
     <div class="footer">
-        <span>Mini File {{.Version}}</span>
-        <span class="muted">把文件拖进窗口即可上传</span>
+        <span>Mini File {{.Version}}{{if ne .Commit "none"}} · {{.Commit}}{{end}}</span>
+        <span class="muted"><span data-i18n="Drag files into this window to upload">把文件拖进窗口即可上传</span>{{if ne .BuildTime "unknown"}} · <span data-i18n="built">构建于</span> {{.BuildTime}}{{end}}</span>
     </div>
 </div>
 

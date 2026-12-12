@@ -59,6 +59,24 @@ func (c *Config) maskFor(acc *Account, osPath string) PermMask {
 	return m
 }
 
+// longestRule 返回路径命中的最长显式规则键（空串表示只用 rule.default）
+func longestRule(acc *Account, osPath string) (string, int) {
+	lp := strings.ToLower(osPath)
+	key, best := "", 0
+	for _, k := range []string{"none", "r", "w", "d"} {
+		for _, dir := range acc.Rules[k] {
+			d := strings.ToLower(strings.TrimRight(dir, `\/`))
+			if d == "" || len(d) <= best {
+				continue
+			}
+			if lp == d || strings.HasPrefix(lp, d+`\`) || strings.HasPrefix(lp, d+`/`) {
+				key, best = k, len(d)
+			}
+		}
+	}
+	return key, best
+}
+
 func (c *Config) maskForLocked(acc *Account, osPath string) PermMask {
 	if acc == nil {
 		// 匿名访客：已经配置了管理员之后，匿名只保留只读，
@@ -68,25 +86,12 @@ func (c *Config) maskForLocked(acc *Account, osPath string) PermMask {
 		}
 		return PermAll
 	}
-	lp := strings.ToLower(osPath)
-	best := 0
 	var mask PermMask
 	if v, ok := acc.Rules["default"]; ok && len(v) > 0 {
 		mask = parseMaskName(v[0])
 	}
-	for _, key := range []string{"none", "r", "w", "d"} {
-		for _, dir := range acc.Rules[key] {
-			d := strings.ToLower(strings.TrimRight(dir, `\/`))
-			if d == "" {
-				continue
-			}
-			if lp == d || strings.HasPrefix(lp, d+`\`) || strings.HasPrefix(lp, d+`/`) {
-				if len(d) > best {
-					best = len(d)
-					mask = parseMaskName(key)
-				}
-			}
-		}
+	if k, _ := longestRule(acc, osPath); k != "" {
+		mask = parseMaskName(k)
 	}
 	return mask
 }
@@ -123,10 +128,6 @@ func (c *Config) findAccountLocked(name string) (*Account, bool) {
 		}
 		return nil, true
 	}
-	// 精确命中最优先：同时存在 [Admin] 与 [admin] 时结果不应随 map 遍历顺序变化
-	if a, ok := c.Accounts[name]; ok {
-		return a, true
-	}
 	if a, ok := c.lookupAccountLocked(name); ok {
 		return a, true
 	}
@@ -137,7 +138,7 @@ func (c *Config) findAccountLocked(name string) (*Account, bool) {
 	return nil, false
 }
 
-// lookupAccountLocked 大小写不敏感查找（调用方需持锁）
+// lookupAccountLocked 大小写不敏感查找（调用方需持锁）；同名的精确项优先
 func (c *Config) lookupAccountLocked(name string) (*Account, bool) {
 	if a, ok := c.Accounts[name]; ok {
 		return a, true
@@ -180,24 +181,8 @@ func (c *Config) explicitNoneLocked(acc *Account, osPath string) bool {
 	if acc == nil {
 		return false
 	}
-	lp := strings.ToLower(osPath)
-	best := 0
-	key := ""
-	for _, k := range []string{"none", "r", "w", "d"} {
-		for _, dir := range acc.Rules[k] {
-			d := strings.ToLower(strings.TrimRight(dir, `\/`))
-			if d == "" {
-				continue
-			}
-			if lp == d || strings.HasPrefix(lp, d+`\`) || strings.HasPrefix(lp, d+`/`) {
-				if len(d) > best {
-					best = len(d)
-					key = k
-				}
-			}
-		}
-	}
-	return key == "none"
+	k, _ := longestRule(acc, osPath)
+	return k == "none"
 }
 
 func (c *Config) explicitNone(acc *Account, osPath string) bool {

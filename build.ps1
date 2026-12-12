@@ -9,10 +9,16 @@
 #   pwsh -File .\build.ps1 -Version v1.2.3  # 指定版本
 #   pwsh -File .\build.ps1 -Arch 386        # 指定架构（amd64 / 386 / arm64）
 #   pwsh -File .\build.ps1 -Ci              # 不在本地编译，直接触发 CI 多平台构建
+#   pwsh -File .\build.ps1 -Upx             # 编完再用 UPX 压缩（需自行安装 upx）
+#
+# 体积说明：Go 的 net/http + crypto + html/template 决定了裸二进制下限在 7MB 左右；
+# -s -w 去掉符号表和 DWARF 能省约 3MB，所以千万不要直接 go build 就发出去。
+# 需要更小就用 -Upx（约 2.5MB），代价是启动时解压、个别杀软会误报。
 param(
     [string]$Version = "",
     [ValidateSet("amd64", "386", "arm64")][string]$Arch = "amd64",
-    [switch]$Ci
+    [switch]$Ci,
+    [switch]$Upx
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -58,11 +64,23 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 Push-Location $root
 try {
     # -buildvcs=false：未提交改动多时避免 go 解析 git 状态失败
-    & $go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$Version" -o $out .
+    & $go build -trimpath -buildvcs=false -ldflags "-s -w -buildid= -X main.version=$Version" -o $out .
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
     $f = Get-Item $out
-    Write-Host ("built dist\mhfs.exe  {0:N0} bytes  version={1}  windows/{2}" -f $f.Length, $Version, $Arch)
+    Write-Host ("built dist\mhfs.exe  {0:N0} bytes ({1:N1} MB)  version={2}  windows/{3}" -f $f.Length, ($f.Length / 1MB), $Version, $Arch)
+
+    if ($Upx) {
+        $upx = Get-Command upx -ErrorAction SilentlyContinue
+        if (-not $upx) {
+            Write-Warning "未找到 upx，已跳过压缩；安装：winget install upx"
+        } else {
+            & $upx.Source --best --lzma $out | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Warning "upx 压缩失败，保留未压缩产物" }
+            $g = Get-Item $out
+            Write-Host ("upx: {0:N1} MB -> {1:N1} MB" -f ($f.Length / 1MB), ($g.Length / 1MB))
+        }
+    }
 } finally {
     Pop-Location
 }

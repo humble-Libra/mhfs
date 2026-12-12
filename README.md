@@ -34,7 +34,12 @@ mini-file/
 ```powershell
 pwsh -File .\build.ps1              # → dist\mhfs.exe
 pwsh -File .\build.ps1 -Arch 386    # 指定 windows/386
+pwsh -File .\build.ps1 -Upx         # 再用 UPX 压到约 2.5 MB（需先装 upx）
 ```
+
+体积说明：脚本固定带 `-trimpath -ldflags "-s -w"`，产物约 7.3 MB；直接 `go build` 会多出符号表和
+DWARF 调试信息（约 10.5 MB），发版前务必用脚本或 CI。Go 的 `net/http` + `crypto` + `html/template`
+把裸二进制下限锁在 7 MB 左右，想再小只能用 `-Upx`（代价是启动解压、个别杀软误报）。
 
 多平台产物由 GitHub Actions 编译（`.github/workflows/build.yml`），覆盖 13 个目标：
 

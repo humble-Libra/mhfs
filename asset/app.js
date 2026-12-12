@@ -14,6 +14,7 @@
 
     var API = "/mini-file/";
     var EDIT_MAX = 4 * 1024 * 1024;
+    var LANG = document.documentElement.getAttribute("data-lang") === "en" ? "en" : "zh";
     var body = document.body;
     var maxMB = Number(body.getAttribute("data-max-upload"));
     var MAX_UPLOAD = (maxMB > 0 ? maxMB : 2048) * 1024 * 1024;
@@ -39,6 +40,52 @@
     var PDF_EXT = [".pdf"];
 
     // ---------------------------------------------------------------- 基础工具
+
+    // 界面文案中英对照：键是中文原文，未收录的保持中文
+    var EN = {
+        "登录": "Sign in", "退出登录": "Sign out", "取消": "Cancel", "确定": "OK",
+        "删除": "Delete", "重命名": "Rename", "在线编辑": "Edit", "下载": "Download",
+        "关闭": "Close", "知道了": "Got it", "提示": "Notice", "请确认": "Confirm",
+        "打包下载": "Download zip", "在线预览": "Preview", "分享链接": "Share link",
+        "上传": "Upload", "完成": "done", "已取消": "cancelled", "上传失败": "upload failed",
+        "新建文本": "New text", "新建目录": "New folder", "上传文件": "Upload files",
+        "上传目录": "Upload folder", "当前目录": "This folder", "整台服务器": "Whole server",
+        "这个目录还是空的": "This folder is empty", "没有匹配的文件": "No matching files",
+        "加载失败，请稍后重试": "Failed to load, please retry",
+        "没有访问该目录的权限": "No permission for this folder",
+        "正在上传，请稍候…": "Uploading, please wait…",
+        "取消上传": "Cancel upload", "图片": "Image", "视频": "Video", "音频": "Audio",
+        "确定删除": "Delete", "吗？": "?", "新密码（至少 4 位）": "New password (min 4 chars)",
+        "当前密码": "Current password", "密码已更新": "Password updated",
+        "分享文件": "Share file", "有效期": "Expires in", "提取码（选填）": "Passcode (optional)",
+        "生成链接": "Create link", "复制链接": "Copy link", "无需提取码": "No passcode needed",
+        "复制": "Copy", "全选本页": "Select all on this page", "选择": "Select",
+        "计算大小": "Calculate size", "计算中…": "Calculating…", "统计失败": "Failed",
+        "统计失败，点击重试": "Failed, click to retry", "服务正忙，请稍后重试": "Server busy, retry later",
+        "个文件": "files", "部分统计": "partial",
+        "无权统计": "No permission", "文件夹": "Folder", "文件": "File",
+        "批量下载": "Download all", "已选": "Selected", "项": "items",
+        "取消选择": "Clear selection", "把文件拖进窗口即可上传": "Drag files here to upload"
+    };
+
+    function L(zh) {
+        if (LANG !== "en") return zh;
+        return EN[zh] || zh;
+    }
+
+    // 静态文案：HTML 里用 data-i18n="English" 标注，英文环境直接换掉
+    function applyLang() {
+        if (LANG !== "en" || !document.querySelectorAll) return;
+        Array.prototype.forEach.call(document.querySelectorAll("[data-i18n]"), function (n) {
+            n.textContent = n.getAttribute("data-i18n");
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-i18n-ph]"), function (n) {
+            n.placeholder = n.getAttribute("data-i18n-ph");
+        });
+        Array.prototype.forEach.call(document.querySelectorAll("[data-i18n-title]"), function (n) {
+            n.title = n.getAttribute("data-i18n-title");
+        });
+    }
 
     var SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -192,7 +239,7 @@
 
         if (opts.title != null) {
             var head = el("div", "modal-head");
-            head.appendChild(el("span", "", opts.title));
+            head.appendChild(el("span", "", L(opts.title)));
             if (opts.dismissible !== false) {
                 var x = el("button", "btn sm ghost");
                 x.type = "button";
@@ -214,7 +261,7 @@
         if (opts.buttons && opts.buttons.length) {
             footEl = el("div", "modal-foot");
             opts.buttons.forEach(function (spec) {
-                var b = el("button", "btn " + (spec.cls || ""), spec.text);
+                var b = el("button", "btn " + (spec.cls || ""), L(spec.text));
                 b.type = "button";
                 if (spec.hidden) b.style.display = "none";
                 b.addEventListener("click", function () {
@@ -234,6 +281,7 @@
             close: close,
             body: bodyEl,
             box: box,
+            footer: footEl,
             buttons: buttons,
             dismissible: opts.dismissible !== false
         };
@@ -249,29 +297,39 @@
         return api;
     }
 
-    function alertBox(msg, title) {
-        return new Promise(function (resolve) {
-            modal({
-                title: title || "提示",
-                body: el("p", "", msg),
-                buttons: [{ text: "知道了", cls: "primary", onClick: function () { resolve(true); } }],
-                onClose: function () { resolve(false); }
-            });
+    // askBox 只有"知道了"；带 cancel 时是二次确认
+    function askBox(msg, opts) {
+        opts = opts || {};
+        var resolve;
+        var p = new Promise(function (r) { resolve = r; });
+        var ok = {
+            text: opts.okText || (opts.cancel ? "确定" : "知道了"),
+            cls: opts.danger ? "danger" : "primary",
+            onClick: function () { resolve(true); }
+        };
+        var buttons = opts.cancel
+            ? [{ text: "取消", onClick: function () { resolve(false); } }, ok]
+            : [ok];
+        modal({
+            title: opts.title,
+            body: el("p", "", msg),
+            buttons: buttons,
+            onClose: function () { resolve(false); }
         });
+        return p;
+    }
+
+    function alertBox(msg, title) {
+        return askBox(msg, { title: title || "提示" });
     }
 
     function confirmBox(msg, opts) {
         opts = opts || {};
-        return new Promise(function (resolve) {
-            modal({
-                title: opts.title || "请确认",
-                body: el("p", "", msg),
-                buttons: [
-                    { text: "取消", onClick: function () { resolve(false); } },
-                    { text: opts.okText || "确定", cls: opts.danger ? "danger" : "primary", onClick: function () { resolve(true); } }
-                ],
-                onClose: function () { resolve(false); }
-            });
+        return askBox(msg, {
+            title: opts.title || "请确认",
+            okText: opts.okText || "确定",
+            danger: opts.danger,
+            cancel: true
         });
     }
 
@@ -315,6 +373,43 @@
                 }
             });
         });
+    }
+
+    function field(label, node) {
+        var f = el("div", "field");
+        f.appendChild(el("label", "", L(label)));
+        f.appendChild(node);
+        return f;
+    }
+
+    function textInput(type, value) {
+        var i = el("input");
+        i.type = type || "text";
+        if (value != null) i.value = value;
+        return i;
+    }
+
+    // formModal 统一的"表单 + 提示 + 主按钮"弹层。onOk 返回错误文案时保持打开，
+    // 返回空则视为通过；关不关由调用方在异步成功后自己决定。
+    function formModal(opts) {
+        var hint = el("div", "hint", "");
+        var d = modal({
+            title: opts.title,
+            wide: opts.wide,
+            body: opts.fields.concat([hint]),
+            buttons: [
+                { text: "取消" },
+                {
+                    text: opts.okText || "确定", cls: "primary", hidden: opts.hidden,
+                    onClick: function (btn) {
+                        var err = opts.onOk(btn);
+                        if (err) hint.textContent = err;
+                        return false;
+                    }
+                }
+            ]
+        });
+        return { d: d, hint: hint, ok: d.buttons[d.buttons.length - 1] };
     }
 
     // ---------------------------------------------------------------- 复制
@@ -374,10 +469,13 @@
     var state = {
         segs: [],
         files: [],
+        allFiles: [],
         mask: "",
         virtualRoot: 0,
         keyword: "",
         mode: 1,
+        limit: 200,
+        sel: {},
         sort: { col: 0, dir: 1 }
     };
 
@@ -427,17 +525,27 @@
     function opButton(kind, iconName, title, act, target) {
         var b = el("button", "btn sm " + kind);
         b.type = "button";
-        b.title = title;
-        b.setAttribute("aria-label", title);
+        b.title = L(title);
+        b.setAttribute("aria-label", L(title));
         b.setAttribute("data-act", act);
         b.setAttribute("data-target", target == null ? "" : target);
         b.appendChild(icon(iconName));
         return b;
     }
 
+    function linkButton(href, title, iconName, download) {
+        var a = el("a", "btn sm ok");
+        a.href = href;
+        a.title = L(title);
+        if (download) a.setAttribute("download", "");
+        a.appendChild(icon(iconName));
+        return a;
+    }
+
     function rowFor(f) {
         var fileSegs = f.path ? splitPath(f.path) : state.segs.concat([f.name]);
         var kind = previewKind(f);
+        var pRaw = rawPath(fileSegs);
         var tr = el("tr");
         if (f.dir) tr.setAttribute("data-dir", "1");
         // 排序键挂在 tr 上：applySort 用 tr[data-sort-*] 选择行
@@ -465,12 +573,29 @@
         }
         highlight(a, f.name, state.keyword);
         cell.appendChild(a);
+        // 多选：放在 DOM 末尾、用 CSS order 提到最前，避免打乱既有结构
+        var pick = el("input", "pick");
+        pick.type = "checkbox";
+        pick.checked = !!state.sel[pRaw];
+        pick.setAttribute("data-pick", pRaw);
+        pick.title = "选择";
+        cell.appendChild(pick);
         tdName.appendChild(cell);
         tr.appendChild(tdName);
 
-        // 大小
+        // 大小（目录可按需计算）
         var tdSize = el("td", "col-size");
-        tdSize.textContent = f.dir ? "—" : fmtSize(f.size);
+        if (f.dir) {
+            if (f._size != null) {
+                tdSize.textContent = fmtSize(f._size) + " · " + f._files + " " + L("个文件") + (f._trunc ? "（" + L("部分统计") + "）" : "");
+            } else {
+                var calc = el("span", "sizecalc", "计算大小");
+                calc.setAttribute("data-stat", pRaw);
+                tdSize.appendChild(calc);
+            }
+        } else {
+            tdSize.textContent = fmtSize(f.size);
+        }
         tr.appendChild(tdSize);
 
         // 时间
@@ -481,23 +606,12 @@
         // 操作
         var tdOps = el("td", "col-ops");
         var ops = el("div", "ops");
-        var pRaw = rawPath(fileSegs);
 
         if (f.dir && FOLDER_ZIP) {
-            var zip = el("a", "btn sm ok");
-            zip.href = "/mini-file/downloaddir" + encPath(fileSegs) + ".zip";
-            zip.title = "打包下载";
-            zip.setAttribute("download", "");
-            zip.appendChild(icon("package"));
-            ops.appendChild(zip);
+            ops.appendChild(linkButton("/mini-file/downloaddir" + encPath(fileSegs) + ".zip", "打包下载", "package", true));
         }
         if (!f.dir) {
-            var dl = el("a", "btn sm ok");
-            dl.href = sharePath(fileSegs);
-            dl.title = "下载";
-            dl.setAttribute("download", "");
-            dl.appendChild(icon("download"));
-            ops.appendChild(dl);
+            ops.appendChild(linkButton(sharePath(fileSegs), "下载", "download", true));
         }
         if (kind) {
             var pv = opButton("", kind === "video" ? "play" : (kind === "audio" ? "audio" : (kind === "pdf" ? "pdf" : "image")), "在线预览");
@@ -505,7 +619,9 @@
             ops.appendChild(pv);
         }
         if (!f.dir && f.guestMask && f.guestMask.indexOf("R") >= 0) {
-            ops.appendChild(opButton("", "link", "复制分享链接", "share", sharePath(fileSegs)));
+            var share = opButton("", "link", "分享链接", "share", sharePath(fileSegs));
+            share.setAttribute("data-path", pRaw);
+            ops.appendChild(share);
         }
         if (!f.dir && f.mask.indexOf("W") >= 0) {
             ops.appendChild(opButton("warn", "rename", "重命名", "rename", pRaw));
@@ -572,6 +688,43 @@
         dom.tools.style.display = writable ? "" : "none";
     }
 
+    // sortFiles 按当前表头排序整个结果集，renderPage 只画前 limit 条
+    function sortFiles() {
+        var col = state.sort.col, dir = state.sort.dir;
+        state.files.sort(function (a, b) {
+            if (!!a.dir !== !!b.dir) return a.dir ? -1 : 1;
+            var av, bv;
+            if (col === 1) {
+                av = a.size || 0;
+                bv = b.size || 0;
+            } else if (col === 2) {
+                av = a.modified || "";
+                bv = b.modified || "";
+            } else {
+                av = a.name.toLowerCase();
+                bv = b.name.toLowerCase();
+            }
+            return (av < bv ? -1 : av > bv ? 1 : 0) * dir;
+        });
+    }
+
+    function renderPage() {
+        render(state.files.slice(0, state.limit));
+        if (state.files.length <= state.limit) return;
+        var tr = el("tr", "loadmore");
+        var td = el("td");
+        td.colSpan = 4;
+        var b = el("button", "btn sm", "加载更多（还有 " + (state.files.length - state.limit) + " 项）");
+        b.type = "button";
+        b.addEventListener("click", function () {
+            state.limit += 200;
+            renderPage();
+        });
+        td.appendChild(b);
+        tr.appendChild(td);
+        dom.tbody.appendChild(tr);
+    }
+
     // ---------------------------------------------------------------- 面包屑
 
     function renderCrumb() {
@@ -623,9 +776,14 @@
 
         request(API + "files?filepath=" + encodeURIComponent(rawPath(state.segs))).then(function (data) {
             state.files = data.files || [];
+            state.allFiles = state.files.slice();
             state.mask = data.currentMask || "";
             state.virtualRoot = data.virtualRoot || 0;
-            render(state.files);
+            state.limit = 200;
+            state.sel = {};
+            updateBatch();
+            sortFiles();
+            renderPage();
         }).catch(function (err) {
             state.mask = "";
             dom.tools.style.display = "none";
@@ -644,13 +802,19 @@
         state.keyword = kw;
         renderCrumb();
         if (!kw) {
-            render(state.files);
+            state.files = state.allFiles.slice();
+            state.limit = 200;
+            sortFiles();
+            renderPage();
             return;
         }
         var needle = kw.toLowerCase();
-        render(state.files.filter(function (f) {
+        state.files = state.allFiles.filter(function (f) {
             return f.name.toLowerCase().indexOf(needle) >= 0;
-        }));
+        });
+        state.limit = 200;
+        sortFiles();
+        renderPage();
     }
 
     function searchGlobal() {
@@ -664,7 +828,9 @@
         showLoading();
         request(API + "search?str=" + encodeURIComponent(kw)).then(function (data) {
             state.mask = data.currentMask || "";
-            render(data.files || []);
+            state.files = data.files || [];
+            state.limit = 200;
+            renderPage();
         }).catch(function (err) {
             dom.tools.style.display = "none";
             if (err.status === 401) authLost();
@@ -681,7 +847,7 @@
             dom.userBtn.appendChild(document.createTextNode(" " + name));
         } else {
             dom.userBtn.appendChild(icon("user"));
-            dom.userBtn.appendChild(document.createTextNode(" 登录"));
+            dom.userBtn.appendChild(document.createTextNode(" " + L("登录")));
         }
     }
 
@@ -691,52 +857,35 @@
     }
 
     function openLogin() {
-        var user = el("input");
-        user.type = "text";
+        var user = textInput("text");
         user.autocomplete = "username";
-        var pwd = el("input");
-        pwd.type = "password";
+        var pwd = textInput("password");
         pwd.autocomplete = "current-password";
-        var hint = el("div", "hint", "");
 
-        var fu = el("div", "field");
-        fu.appendChild(el("label", "", "用户名"));
-        fu.appendChild(user);
-        var fp = el("div", "field");
-        fp.appendChild(el("label", "", "密码（免密账户留空）"));
-        fp.appendChild(pwd);
-
-        var d = modal({
+        var fm = formModal({
             title: "登录",
-            body: [fu, fp, hint],
-            buttons: [
-                { text: "取消" },
-                {
-                    text: "登录", cls: "primary",
-                    onClick: function () {
-                        var name = user.value.trim();
-                        if (!name) {
-                            hint.textContent = "请填写用户名";
-                            user.focus();
-                            return false;
-                        }
-                        hint.textContent = "";
-                        postForm(API + "session", { user: name, pwd: pwd.value }).then(function () {
-                            d.close();
-                            setUser(name);
-                            list();
-                        }).catch(function (err) {
-                            hint.textContent = err.status === 429 ? "失败次数太多，请稍后再试" : "用户名或密码不正确";
-                        });
-                        return false;
-                    }
+            fields: [field("用户名", user), field("密码（免密账户留空）", pwd)],
+            okText: "登录",
+            onOk: function () {
+                var name = user.value.trim();
+                if (!name) {
+                    user.focus();
+                    return "请填写用户名";
                 }
-            ]
+                postForm(API + "session", { user: name, pwd: pwd.value }).then(function () {
+                    fm.d.close();
+                    setUser(name);
+                    list();
+                }).catch(function (err) {
+                    fm.hint.textContent = err.status === 429 ? "失败次数太多，请稍后再试" : "用户名或密码不正确";
+                });
+                return "";
+            }
         });
         pwd.addEventListener("keydown", function (e) {
             if (e.key === "Enter") {
                 e.preventDefault();
-                d.buttons[d.buttons.length - 1].click();
+                fm.ok.click();
             }
         });
     }
@@ -811,54 +960,38 @@
     }
 
     function createText() {
-        var title = el("input");
-        title.type = "text";
+        var title = textInput("text");
         title.maxLength = 200;
         var text = el("textarea");
         text.rows = 8;
-        var hint = el("div", "hint", "");
 
-        var f1 = el("div", "field");
-        f1.appendChild(el("label", "", "文件名"));
-        f1.appendChild(title);
-        var f2 = el("div", "field");
-        f2.appendChild(el("label", "", "内容"));
-        f2.appendChild(text);
-
-        var d = modal({
+        var fm = formModal({
             title: "新建文本",
             wide: true,
-            body: [f1, f2, hint],
-            buttons: [
-                { text: "取消" },
-                {
-                    text: "创建", cls: "primary",
-                    onClick: function () {
-                        var name = title.value.trim();
-                        if (!name) {
-                            hint.textContent = "请填写文件名";
-                            title.focus();
-                            return false;
-                        }
-                        if (!text.value) {
-                            hint.textContent = "内容不能为空";
-                            text.focus();
-                            return false;
-                        }
-                        postForm(API + "newtext", {
-                            filepath: rawPath(state.segs),
-                            title: name,
-                            text: text.value
-                        }).then(function () {
-                            d.close();
-                            list();
-                        }).catch(function (err) {
-                            hint.textContent = err.status === 403 ? "没有写入权限" : "创建失败，文件名可能已存在";
-                        });
-                        return false;
-                    }
+            okText: "创建",
+            fields: [field("文件名", title), field("内容", text)],
+            onOk: function () {
+                var name = title.value.trim();
+                if (!name) {
+                    title.focus();
+                    return "请填写文件名";
                 }
-            ]
+                if (!text.value) {
+                    text.focus();
+                    return "内容不能为空";
+                }
+                postForm(API + "newtext", {
+                    filepath: rawPath(state.segs),
+                    title: name,
+                    text: text.value
+                }).then(function () {
+                    fm.d.close();
+                    list();
+                }).catch(function (err) {
+                    fm.hint.textContent = err.status === 403 ? "没有写入权限" : "创建失败，文件名可能已存在";
+                });
+                return "";
+            }
         });
     }
 
@@ -872,36 +1005,29 @@
         ta.spellcheck = false;
         ta.value = "加载中…";
         ta.disabled = true;
-        var hint = el("div", "hint", "");
 
-        var saveBtn = null;
-        var d = modal({
+        var fm = formModal({
             title: name,
             wide: true,
-            body: [ta, hint],
-            buttons: [
-                { text: "关闭" },
-                {
-                    text: "保存", cls: "primary", hidden: true,
-                    onClick: function (btn) {
-                        saveBtn = btn;
-                        btn.disabled = true;
-                        postForm(API + "updatetext", {
-                            filepath: rawPath(segs.slice(0, -1)),
-                            filename: name,
-                            text: ta.value
-                        }).then(function () {
-                            btn.disabled = false;
-                            d.close();
-                            list();
-                        }).catch(function (err) {
-                            btn.disabled = false;
-                            hint.textContent = err.status === 403 ? "没有写入权限" : "保存失败";
-                        });
-                        return false;
-                    }
-                }
-            ]
+            okText: "保存",
+            hidden: true,
+            fields: [ta],
+            onOk: function (btn) {
+                btn.disabled = true;
+                postForm(API + "updatetext", {
+                    filepath: rawPath(segs.slice(0, -1)),
+                    filename: name,
+                    text: ta.value
+                }).then(function () {
+                    btn.disabled = false;
+                    fm.d.close();
+                    list();
+                }).catch(function (err) {
+                    btn.disabled = false;
+                    fm.hint.textContent = err.status === 403 ? "没有写入权限" : "保存失败";
+                });
+                return "";
+            }
         });
 
         fetch(sharePath(segs) + "?t=" + Date.now(), { credentials: "same-origin" })
@@ -922,12 +1048,12 @@
             .then(function (text) {
                 ta.value = text;
                 ta.disabled = false;
-                if (d.buttons.length > 1) d.buttons[1].style.display = "";
+                fm.ok.style.display = "";
                 ta.focus();
             })
             .catch(function (err) {
                 ta.value = "";
-                hint.textContent = err.status === 415 ? "该文件不是文本，无法在线编辑" : "读取失败";
+                fm.hint.textContent = err.status === 415 ? "该文件不是文本，无法在线编辑" : "读取失败";
             });
     }
 
@@ -998,38 +1124,172 @@
 
     // ---------------------------------------------------------------- 分享链接
 
-    function shareFile(url) {
+    function shareFile(url, pRaw) {
         var abs = url.indexOf("http") === 0 ? url : location.origin + url;
-        var input = el("input");
-        input.type = "text";
-        input.value = abs;
+        var input = textInput("text", abs);
         input.readOnly = true;
-        var f = el("div", "field");
-        f.appendChild(el("label", "", "任何人拿到这个链接都可以下载"));
-        f.appendChild(input);
-        var hint = el("div", "hint", "");
 
+        if (!readCookie("user") || !pRaw) {
+            showShareResult(abs, "");
+            return;
+        }
+
+        var ttl = el("select");
+        [["1", "1 小时"], ["24", "1 天"], ["168", "7 天"], ["0", "永久有效"]].forEach(function (o) {
+            var op = el("option", "", o[1]);
+            op.value = o[0];
+            ttl.appendChild(op);
+        });
+        var code = textInput("text");
+        code.placeholder = "可留空";
+        code.maxLength = 8;
+
+        var fm = formModal({
+            title: "分享文件",
+            fields: [field("有效期", ttl), field("提取码（选填）", code)],
+            okText: "生成链接",
+            onOk: function () {
+                postForm(API + "share", {
+                    filepath: pRaw,
+                    ttl: ttl.value,
+                    code: code.value.trim()
+                }).then(function (d) {
+                    fm.d.close();
+                    showShareResult(d.url, code.value.trim());
+                }).catch(function (err) {
+                    fm.hint.textContent = err.status === 403 ? "没有该文件的分享权限" : "生成失败（" + err.status + "）";
+                });
+                return "";
+            }
+        });
+    }
+
+    function showShareResult(abs, code) {
+        var input = textInput("text", abs);
+        input.readOnly = true;
+        var body = [
+            field("任何人拿到这个链接都可以访问", input),
+            el("div", "muted", code ? "提取码：" + code + "（链接里不含提取码，请单独告知对方）" : "无需提取码")
+        ];
         var d = modal({
             title: "分享链接",
-            body: [f, hint],
+            body: body,
             buttons: [
                 { text: "关闭" },
                 {
-                    text: "复制", cls: "primary",
-                    onClick: function () {
+                    text: "复制链接", cls: "primary", onClick: function () {
                         copyText(abs).then(function (ok) {
-                            if (ok) {
-                                hint.textContent = "";
-                                input.select();
-                                d.close();
-                            } else {
-                                hint.textContent = "复制失败，请手动选中上面的地址";
-                            }
+                            if (!ok) alertBox("复制失败，请手动选中地址");
+                            d.close();
                         });
                         return false;
                     }
                 }
             ]
+        });
+    }
+
+    // ---------------------------------------------------------------- 账户
+
+    function openAccount() {
+        var user = readCookie("user") || "";
+        var oldPwd = textInput("password");
+        oldPwd.autocomplete = "current-password";
+        var newPwd = textInput("password");
+        newPwd.autocomplete = "new-password";
+
+        var fm = formModal({
+            title: "账户：" + user,
+            fields: [field("当前密码", oldPwd), field("新密码（至少 4 位）", newPwd)],
+            okText: "修改密码",
+            onOk: function () {
+                var np = newPwd.value;
+                if (np.length < 4) return "新密码至少 4 位";
+                postForm(API + "password", { old: oldPwd.value, new: np }).then(function () {
+                    fm.d.close();
+                    alertBox("密码已更新");
+                }).catch(function (err) {
+                    fm.hint.textContent = err.status === 403 ? "当前密码不正确" : "修改失败（" + err.status + "）";
+                });
+                return "";
+            }
+        });
+        var extra = el("button", "btn sm danger", "退出登录");
+        extra.type = "button";
+        extra.style.marginRight = "auto";
+        extra.addEventListener("click", function () {
+            fm.d.close();
+            confirmBox("确定退出登录吗？").then(function (ok) { if (ok) doLogout(); });
+        });
+        fm.d.footer.insertBefore(extra, fm.d.footer.firstChild);
+    }
+
+    // ---------------------------------------------------------------- 批量操作
+
+    function updateBatch() {
+        var n = Object.keys(state.sel).length;
+        if (dom.batchCount) dom.batchCount.textContent = String(n);
+        if (dom.batchbar) dom.batchbar.hidden = n === 0;
+        if (dom.checkAll) {
+            var boxes = dom.tbody.querySelectorAll ? dom.tbody.querySelectorAll("input[data-pick]") : [];
+            var all = boxes.length > 0;
+            Array.prototype.forEach.call(boxes, function (cb) { if (!cb.checked) all = false; });
+            dom.checkAll.checked = all;
+        }
+    }
+
+    function postDownloadZip(paths) {
+        var form = el("form");
+        form.method = "POST";
+        form.action = API + "downloadzip";
+        form.style.display = "none";
+        paths.forEach(function (p) {
+            var i = el("input");
+            i.type = "hidden";
+            i.name = "paths";
+            i.value = p;
+            form.appendChild(i);
+        });
+        document.body.appendChild(form);
+        form.submit();
+        setTimeout(function () { if (form.parentNode) form.parentNode.removeChild(form); }, 2000);
+    }
+
+    function deleteMany(paths) {
+        var bad = 0;
+        var chain = Promise.resolve();
+        paths.forEach(function (p) {
+            chain = chain.then(function () {
+                var fd = new FormData();
+                fd.append("filepath", p);
+                return request(API + "rmfiles", { method: "DELETE", body: fd }).catch(function () { bad++; });
+            });
+        });
+        chain.then(function () {
+            state.sel = {};
+            if (bad) alertBox(bad + " 项删除失败（可能没有权限或被保护）");
+            list();
+        });
+    }
+
+    function calcDirSize(node) {
+        if (node.getAttribute("data-busy")) return;
+        node.setAttribute("data-busy", "1");
+        var p = node.getAttribute("data-stat");
+        node.textContent = L("计算中…");
+        request(API + "stat?filepath=" + encodeURIComponent(p)).then(function (d) {
+            var f = null;
+            state.files.forEach(function (x) { if (rawPath(x.path ? splitPath(x.path) : state.segs.concat([x.name])) === p) f = x; });
+            if (f) {
+                f._size = d.size || 0;
+                f._files = d.files || 0;
+                f._trunc = !!d.truncated;
+            }
+            node.textContent = fmtSize(d.size || 0) + " · " + (d.files || 0) + " " + L("个文件") + (d.truncated ? "（" + L("部分统计") + "）" : "");
+        }).catch(function (err) {
+            // 失败后恢复成可点击状态，否则这个格子就永久停在错误文案上
+            node.removeAttribute("data-busy");
+            node.textContent = err.status === 429 ? L("服务正忙，请稍后重试") : L("统计失败，点击重试");
         });
     }
 
@@ -1135,23 +1395,30 @@
                 return "exist";
             }
             return new Promise(function (resolve) {
-                var fd = new FormData();
-                fd.append("folder", folder);
-                fd.append("file", file, file.name);
-                var xhr = up.track(new XMLHttpRequest());
-                xhr.open("POST", API + "upload");
-                xhr.upload.onprogress = function (e) {
-                    if (e.lengthComputable) row.set(e.loaded / e.total);
-                };
-                xhr.onload = function () {
-                    if (xhr.status === 201) { row.ok(); resolve("ok"); }
-                    else if (xhr.status === 403) { row.fail("没有上传权限"); resolve("denied"); }
-                    else if (xhr.status === 413) { row.fail("文件过大"); resolve("too-large"); }
-                    else { row.fail("上传失败"); resolve("error"); }
-                };
-                xhr.onerror = function () { row.fail("上传失败"); resolve("error"); };
-                xhr.onabort = function () { row.fail("已取消"); resolve("abort"); };
-                xhr.send(fd);
+                function send(retriesLeft) {
+                    var fd = new FormData();
+                    fd.append("folder", folder);
+                    fd.append("file", file, file.name);
+                    var xhr = up.track(new XMLHttpRequest());
+                    xhr.open("POST", API + "upload");
+                    xhr.upload.onprogress = function (e) {
+                        if (e.lengthComputable) row.set(e.loaded / e.total);
+                    };
+                    xhr.onload = function () {
+                        if (xhr.status === 201) { row.ok(); resolve("ok"); }
+                        else if (xhr.status === 403) { row.fail("没有上传权限"); resolve("denied"); }
+                        else if (xhr.status === 413) { row.fail("文件过大"); resolve("too-large"); }
+                        else if (retriesLeft > 0) { row.set(0); send(retriesLeft - 1); }
+                        else { row.fail("上传失败"); resolve("error"); }
+                    };
+                    xhr.onerror = function () {
+                        if (retriesLeft > 0) { row.set(0); send(retriesLeft - 1); }
+                        else { row.fail("上传失败"); resolve("error"); }
+                    };
+                    xhr.onabort = function () { row.fail("已取消"); resolve("abort"); };
+                    xhr.send(fd);
+                }
+                send(1);
             });
         }).catch(function () {
             row.fail("上传失败");
@@ -1166,11 +1433,25 @@
             return;
         }
         var folder = state.segs.slice();
-        var chain = Promise.resolve();
-        items.forEach(function (item) {
-            chain = chain.then(function () { return uploadOne(item.file, folder.concat(item.dir)); });
-        });
-        chain.then(list);
+        var idx = 0;
+        var running = 0;
+        // 并发 2 个，避免大批文件时排队过久，又不至于把连接打满
+        return new Promise(function (done) {
+            function next() {
+                if (idx >= items.length && running === 0) { done(); return; }
+                while (running < 2 && idx < items.length) {
+                    start(items[idx++]);
+                }
+            }
+            function start(item) {
+                running++;
+                uploadOne(item.file, folder.concat(item.dir)).then(function () {
+                    running--;
+                    next();
+                });
+            }
+            next();
+        }).then(list);
     }
 
     // 拖拽：优先用 webkitGetAsEntry 展开目录，拿不到就退化成普通文件列表
@@ -1280,10 +1561,8 @@
         dom.themeBtn.addEventListener("click", toggleTheme);
 
         dom.userBtn.addEventListener("click", function () {
-            if (dom.userBtn.textContent.indexOf("登录") >= 0) openLogin();
-            else {
-                confirmBox("确定退出登录吗？").then(function (ok) { if (ok) doLogout(); });
-            }
+            if (!readCookie("user")) openLogin();
+            else openAccount();
         });
 
         dom.table.tHead.addEventListener("click", function (e) {
@@ -1292,10 +1571,29 @@
             var col = Number(th.getAttribute("data-col"));
             if (state.sort.col === col) state.sort.dir = -state.sort.dir;
             else { state.sort.col = col; state.sort.dir = 1; }
-            applySort();
+            sortFiles();
+            renderPage();
         });
 
+        if (dom.checkAll) {
+            dom.checkAll.addEventListener("change", function () {
+                var on = dom.checkAll.checked;
+                Array.prototype.forEach.call(dom.tbody.querySelectorAll("input[data-pick]"), function (cb) {
+                    cb.checked = on;
+                    var p = cb.getAttribute("data-pick");
+                    if (on) state.sel[p] = true;
+                    else delete state.sel[p];
+                });
+                updateBatch();
+            });
+        }
+
         dom.tbody.addEventListener("click", function (e) {
+            var calc = e.target.closest("span[data-stat]");
+            if (calc) {
+                calcDirSize(calc);
+                return;
+            }
             var btn = e.target.closest("button[data-act]");
             if (!btn) return;
             e.preventDefault();
@@ -1304,7 +1602,68 @@
             if (act === "delete") deletePath(target, btn.getAttribute("data-dir") === "1");
             else if (act === "rename") renamePath(target);
             else if (act === "edit") editFile(target);
-            else if (act === "share") shareFile(target);
+            else if (act === "share") shareFile(target, btn.getAttribute("data-path") || "");
+        });
+
+        dom.tbody.addEventListener("change", function (e) {
+            var cb = e.target.closest ? e.target.closest("input[data-pick]") : null;
+            if (!cb) return;
+            var p = cb.getAttribute("data-pick");
+            if (cb.checked) state.sel[p] = true;
+            else delete state.sel[p];
+            updateBatch();
+        });
+
+        if (dom.batchDownload) {
+            dom.batchDownload.addEventListener("click", function () {
+                var paths = Object.keys(state.sel);
+                if (!paths.length) return;
+                if (!confirmBox || !dom.batchDownload) return;
+                postDownloadZip(paths);
+            });
+        }
+        if (dom.batchDelete) {
+            dom.batchDelete.addEventListener("click", function () {
+                var paths = Object.keys(state.sel);
+                if (!paths.length) return;
+                confirmBox("确定删除选中的 " + paths.length + " 项？此操作不可撤销。").then(function (ok) {
+                    if (!ok) return;
+                    deleteMany(paths);
+                });
+            });
+        }
+        if (dom.batchClear) {
+            dom.batchClear.addEventListener("click", function () {
+                state.sel = {};
+                Array.prototype.forEach.call(dom.tbody.querySelectorAll("input[data-pick]"), function (cb) {
+                    cb.checked = false;
+                });
+                if (dom.checkAll) dom.checkAll.checked = false;
+                updateBatch();
+            });
+        }
+
+        if (dom.welcomeClose) {
+            dom.welcomeClose.addEventListener("click", function () {
+                try { localStorage.setItem("welcomeClosed", "1"); } catch (e) { /* 忽略 */ }
+                dom.welcome.parentNode.removeChild(dom.welcome);
+            });
+        }
+        if (dom.welcomeCopy) {
+            dom.welcomeCopy.addEventListener("click", function () {
+                copyText(location.origin + location.pathname);
+            });
+        }
+
+        // 粘贴上传：直接贴截图/文件
+        document.addEventListener("paste", function (e) {
+            var cd = e.clipboardData;
+            if (!cd || !cd.files || !cd.files.length) return;
+            if (state.mask.indexOf("W") < 0 || state.virtualRoot !== 0) return;
+            e.preventDefault();
+            uploadList(Array.prototype.slice.call(cd.files).map(function (f) {
+                return { file: f, dir: [] };
+            }));
         });
 
         // 拖拽上传
@@ -1329,19 +1688,26 @@
 
     // ---------------------------------------------------------------- 启动
 
+    var DOM_IDS = {
+        tbody: "filelist", table: "table", crumb: "breadcrumb", tools: "tools",
+        searchText: "searchText", searchMode: "searchMode", userBtn: "userBtn",
+        themeBtn: "themeBtn", uploadFileInput: "uploadFileInput",
+        uploadDirInput: "uploadDirInput", createTextBtn: "createTextBtn",
+        createDirBtn: "createDirBtn",
+        batchbar: "batchbar", batchCount: "batchCount", batchDownload: "batchDownload",
+        batchDelete: "batchDelete", batchClear: "batchClear", checkAll: "checkAll",
+        welcome: "welcome", welcomeClose: "welcomeClose", welcomeCopy: "welcomeCopy"
+    };
+
     function boot() {
-        dom.tbody = document.getElementById("filelist");
-        dom.table = document.getElementById("table");
-        dom.crumb = document.getElementById("breadcrumb");
-        dom.tools = document.getElementById("tools");
-        dom.searchText = document.getElementById("searchText");
-        dom.searchMode = document.getElementById("searchMode");
-        dom.userBtn = document.getElementById("userBtn");
-        dom.themeBtn = document.getElementById("themeBtn");
-        dom.uploadFileInput = document.getElementById("uploadFileInput");
-        dom.uploadDirInput = document.getElementById("uploadDirInput");
-        dom.createTextBtn = document.getElementById("createTextBtn");
-        dom.createDirBtn = document.getElementById("createDirBtn");
+        Object.keys(DOM_IDS).forEach(function (k) { dom[k] = document.getElementById(DOM_IDS[k]); });
+
+        // 欢迎卡只对首次使用展示，关掉后记住
+        if (dom.welcome) {
+            var closed = "";
+            try { closed = localStorage.getItem("welcomeClosed") || ""; } catch (e) { closed = ""; }
+            if (closed && dom.welcome.parentNode) dom.welcome.parentNode.removeChild(dom.welcome);
+        }
 
         try {
             var col = parseInt(localStorage.getItem("sortColumn"), 10);
@@ -1357,6 +1723,7 @@
             if (dirLabel) dirLabel.style.display = "none";
         }
 
+        applyLang();
         initTheme();
         setUser(readCookie("user"));
         bind();
