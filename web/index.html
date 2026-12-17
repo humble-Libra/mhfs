@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{.Lang}}" data-lang="{{.Lang}}" data-theme="dark">
+<html lang="{{.Lang}}" data-lang="{{.Lang}}" data-theme="light">
 
 <head>
     <meta charset="utf-8">
@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="/asset/app.css">
 </head>
 
-<body data-folder-zip="{{.FolderZip}}" data-max-upload="{{.MaxUpload}}" data-image-preview="{{.ImagePreview}}" data-user="{{with .User}}{{.}}{{end}}">
+<body data-folder-zip="{{.FolderZip}}" data-max-upload="{{.MaxUpload}}" data-image-preview="{{.ImagePreview}}" data-admin="{{if .Admin}}1{{end}}" data-user="{{with .User}}{{.}}{{end}}">
 
 <!-- 图标：本项目自绘的 SVG 符号，按 id 引用，不加载任何图标字体 -->
 <svg class="sprite" aria-hidden="true" focusable="false">

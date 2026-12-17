@@ -69,6 +69,13 @@ func davPaths(r *http.Request) (string, bool) {
 }
 
 func (s *Server) davResolve(acc *Account, urlPath string) (string, bool) {
+	// VFS 挂载节点（real/file）优先；挂载目标本身已做 insideRoot 校验
+	if p, _, ok := s.resolveVFS(urlPath); ok && p != "" {
+		if s.isDeniedPath(p) {
+			return "", false
+		}
+		return p, true
+	}
 	roots := s.cfg.rootsForAcc(acc)
 	osPath, ok := resolveIn(roots, urlPath)
 	if !ok {
@@ -153,25 +160,63 @@ func escXML(s string) string {
 
 func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, acc *Account, urlPath string) {
 	roots := s.cfg.rootsForAcc(acc)
+	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
+	if depth == "" || depth == "infinity" {
+		depth = "1"
+	}
+	// VFS 纯虚拟目录 / 链接节点：没有磁盘路径，直接按节点树生成 PROPFIND
+	if s.vfs != nil {
+		if vn, exact := s.vfs.exact(urlPath); exact && (vn.Type == "dir" || vn.Type == "link") {
+			if s.cfg.maskFor(acc, vfsPseudo(vn.Path))&PermR == 0 {
+				davErr(w, "permission denied", http.StatusForbidden)
+				return
+			}
+			now := time.Now()
+			props := []davProp{{href: davHref(urlPath), name: vn.Name, dir: true, modTime: now, etag: `"vfs"`}}
+			if vn.Type == "dir" && depth != "0" {
+				for _, ch := range s.vfs.children(vn.Path) {
+					if ch.Flags.Hidden || s.vfsFlagsFor(ch.Path).Hidden {
+						continue
+					}
+					if s.cfg.maskFor(acc, vfsPseudo(ch.Path))&PermR == 0 {
+						continue
+					}
+					dir := ch.Type == "dir" || ch.Type == "real"
+					props = append(props, davProp{href: davHref(ch.Path), name: ch.Name, dir: dir, modTime: now, etag: `"vfs"`})
+				}
+			}
+			writeDavPropfind(w, props)
+			return
+		}
+	}
 	osPath, ok := s.davResolve(acc, urlPath)
 	if !ok {
 		davErr(w, "invalid path", http.StatusBadRequest)
 		return
 	}
-	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
-	if depth == "" || depth == "infinity" {
-		depth = "1"
-	}
 
 	var props []davProp
 	if osPath == "" {
-		// 多根：虚拟顶层，列出各个根
+		// 多根：虚拟顶层，列出各个根与顶层 VFS 节点
 		for _, root := range roots {
 			st, err := os.Stat(root)
 			if err != nil || s.davMask(acc, root)&PermR == 0 {
 				continue
 			}
 			props = append(props, davPropOf(davHref("/"+rootName(root)), st))
+		}
+		if s.vfs != nil {
+			now := time.Now()
+			for _, vn := range s.vfs.children("/") {
+				if vn.Flags.Hidden || s.vfsFlagsFor(vn.Path).Hidden {
+					continue
+				}
+				if s.cfg.maskFor(acc, vfsPseudo(vn.Path))&PermR == 0 {
+					continue
+				}
+				dir := vn.Type == "dir" || vn.Type == "real"
+				props = append(props, davProp{href: davHref(vn.Path), name: vn.Name, dir: dir, modTime: now, etag: `"vfs"`})
+			}
 		}
 		writeDavPropfind(w, props)
 		return
@@ -192,17 +237,34 @@ func (s *Server) davPropfind(w http.ResponseWriter, r *http.Request, acc *Accoun
 			for _, e := range ents {
 				child := filepath.Join(osPath, e.Name())
 				fi, err := e.Info()
-				// 保护名单、hidden、指向共享外的链接、无读权限的项都不列
-				if err != nil || s.isDeniedName(e.Name()) || s.isHidden(e.Name()) {
+				// 保护名单、hidden、身份保护的配置文件（含自定义配置名）、指向共享外的链接、无读权限的项都不列
+				if err != nil || s.isProtectedEntry(e.Name(), fi) {
 					continue
 				}
-				if fi.Mode()&os.ModeSymlink != 0 && !insideAny(roots, child) {
+				if fi.Mode()&os.ModeSymlink != 0 && !s.insideRootsOrVFS(roots, child) {
 					continue
 				}
 				if s.davMask(acc, child)&PermR == 0 {
 					continue
 				}
+				if s.flagsFor(path.Join(urlPath, e.Name()), child).Hidden {
+					continue // hfs.flags: hidden
+				}
 				props = append(props, davPropOf(davHref(path.Join(urlPath, e.Name())), fi))
+			}
+		}
+		// 当前目录下的 VFS 虚拟节点也列出来（WebDAV 客户端可见虚拟目录/链接）
+		if s.vfs != nil {
+			now := time.Now()
+			for _, vn := range s.vfs.children(urlPath) {
+				if vn.Flags.Hidden || s.vfsFlagsFor(vn.Path).Hidden {
+					continue
+				}
+				if s.cfg.maskFor(acc, vfsPseudo(vn.Path))&PermR == 0 {
+					continue
+				}
+				dir := vn.Type == "dir" || vn.Type == "real"
+				props = append(props, davProp{href: davHref(vn.Path), name: vn.Name, dir: dir, modTime: now, etag: `"vfs"`})
 			}
 		}
 	}
@@ -228,13 +290,20 @@ func (s *Server) davGet(w http.ResponseWriter, r *http.Request, acc *Account, ur
 		davErr(w, "permission denied", http.StatusForbidden)
 		return
 	}
+	fl := s.flagsFor(urlPath, osPath)
+	if fl.NoDL {
+		davErr(w, "download disabled", http.StatusForbidden)
+		return
+	}
 	f, err := os.Open(osPath)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
-	s.opsLog(r, davUserName(acc), "webdav download", urlPath)
+	if !fl.NoLog {
+		s.opsLog(r, davUserName(acc), "webdav download", urlPath)
+	}
 	if textTypes[strings.ToLower(path.Ext(st.Name()))] {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	} else {
@@ -310,7 +379,7 @@ func (s *Server) davPut(w http.ResponseWriter, r *http.Request, acc *Account, ur
 		n, err = io.Copy(tmp, r.Body)
 	}
 	_ = n
-	if err != nil || tmp.Close() != nil || !insideAny(s.cfg.rootsForAcc(acc), osPath) {
+	if err != nil || tmp.Close() != nil || !s.insideRootsOrVFS(s.cfg.rootsForAcc(acc), osPath) {
 		davErr(w, "write failed", http.StatusInternalServerError)
 		return
 	}
@@ -388,12 +457,23 @@ func (s *Server) davDelete(w http.ResponseWriter, r *http.Request, acc *Account,
 			return
 		}
 	}
-	if err := s.davRemoveAll(osPath); err != nil {
+	if acc != nil && acc.IsAdmin() {
+		// 管理组删除才是真正删除
+		if err := s.davRemoveAll(osPath); err != nil {
+			davErr(w, "delete failed", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		s.opsLog(r, davUserName(acc), "webdav delete", urlPath)
+		return
+	}
+	// 普通用户/匿名删除：与 Windows 删除一致，先移入回收站
+	if _, err := s.moveToTrash(append(s.cfg.rootsForAcc(acc), s.vfsRealDirs()...), osPath, urlPath, davUserName(acc)); err != nil {
 		davErr(w, "delete failed", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-	s.opsLog(r, davUserName(acc), "webdav delete", urlPath)
+	s.opsLog(r, davUserName(acc), "webdav delete (recycle bin)", urlPath)
 }
 
 // davRemoveAll 自己走一遍，避免 os.RemoveAll 顺着目录联接删到共享目录外
@@ -406,7 +486,7 @@ func (s *Server) davRemoveAll(p string) error {
 		return os.Remove(p)
 	}
 	// 目录联接在 Windows 上也可能是目录形态：真实路径跑出所有根就只删链接
-	if !insideAny(s.allRoots(), p) {
+	if !s.insideRootsOrVFS(s.allRoots(), p) {
 		return os.Remove(p)
 	}
 	ents, err := os.ReadDir(p)
@@ -547,6 +627,10 @@ func (s *Server) davCopyTree(src, dst string) error {
 	if fi.Mode()&os.ModeSymlink != 0 {
 		return nil // 符号链接不复制，避免把共享外的内容带进来
 	}
+	// 源本身就是受保护对象（自定义配置名的配置文件等）时不复制，避免复制出来的新文件脱离身份保护
+	if s.isProtectedEntry(filepath.Base(src), fi) {
+		return nil
+	}
 	if fi.IsDir() {
 		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err
@@ -556,7 +640,13 @@ func (s *Server) davCopyTree(src, dst string) error {
 			return err
 		}
 		for _, e := range ents {
-			if err := s.davCopyTree(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			child := filepath.Join(src, e.Name())
+			info, ierr := e.Info()
+			// 目录里的保护对象同样跳过（配置文件/日志/hidden/.ini 等不能借 COPY 洗白成普通文件）
+			if ierr == nil && s.isProtectedEntry(e.Name(), info) {
+				continue
+			}
+			if err := s.davCopyTree(child, filepath.Join(dst, e.Name())); err != nil {
 				return err
 			}
 		}

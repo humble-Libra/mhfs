@@ -1,6 +1,6 @@
 name: build
 
-# 流程：check → version → build(12 目标) → publish
+# 流程：check → version → build(13 个矩阵目标，Windows 额外产出 GUI 版) → publish
 # - 推 main：自动按最新 tag 递增补丁号（v0.1.0、v0.1.1…），构建成功即打 tag 并发布 Release
 # - 推 v* tag：用该 tag 直接发布
 # - PR / 手动：只编译验证，版本为 dev-<sha>，不发布
@@ -47,6 +47,12 @@ jobs:
             exit 1
           fi
       - name: go vet
+        run: go vet ./...
+      # Windows 专用文件（gui_windows.go 等）在 Linux 上会被 build tag 排除，单独按 windows/amd64 再 vet 一遍
+      - name: go vet (windows)
+        env:
+          GOOS: windows
+          GOARCH: amd64
         run: go vet ./...
       - name: go test
         run: go test ./...
@@ -154,6 +160,15 @@ jobs:
             -ldflags "-s -w -X main.version=${VER}" \
             -o "out/${file}" .
           ls -lh "out/${file}"
+
+          # Windows 额外产出 GUI 版：同一份代码，-H=windowsgui 不弹黑框，guiDefault=1 默认进图形窗口
+          if [[ "${{ matrix.goos }}" == "windows" ]]; then
+            gui="mhfs-gui-${VER}-${{ matrix.label }}${{ matrix.ext }}"
+            go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -buildid= -H=windowsgui -X main.version=${VER} -X main.guiDefault=1" \
+              -o "out/${gui}" .
+            ls -lh "out/${gui}"
+          fi
 
       - name: smoke (linux-x64)
         if: matrix.label == 'linux-x64'

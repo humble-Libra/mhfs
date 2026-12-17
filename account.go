@@ -302,11 +302,20 @@ func (s *Server) rootsOf(r *http.Request) []string {
 }
 
 func (s *Server) resolveFor(r *http.Request, urlPath string) (string, bool) {
+	// 虚拟目录里的真实挂载/单文件节点优先于磁盘根解析
+	if p, _, ok := s.resolveVFS(urlPath); ok {
+		return p, true
+	}
 	return resolveIn(s.rootsOf(r), urlPath)
 }
 
 func (s *Server) insideFor(r *http.Request, p string) bool {
-	return insideAny(s.rootsOf(r), p)
+	return insideAny(s.rootsOf(r), p) || s.vfsInside(p)
+}
+
+// insideRootsOrVFS 供不依赖 http.Request 的调用点（WebDAV）使用
+func (s *Server) insideRootsOrVFS(roots []string, p string) bool {
+	return insideAny(roots, p) || s.vfsInside(p)
 }
 
 // allRoots 全局根与所有账户自定义根的并集。

@@ -272,7 +272,12 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request, actor *
 
 	// 先把要改的值算出来，全部校验通过后再一次性落库
 	cfg.mu.Lock()
-	defer func() { cfg.mu.Unlock(); s.saveCfg(r) }()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			cfg.mu.Unlock()
+		}
+	}()
 	if target.Rules == nil {
 		target.Rules = map[string][]string{}
 	}
@@ -366,6 +371,10 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request, actor *
 			}
 		}
 	}
+	// 只有全部校验通过才解锁并保存配置；校验失败提前返回不能把半截配置写盘
+	unlocked = true
+	cfg.mu.Unlock()
+	s.saveCfg(r)
 	jsonOK(w, http.StatusOK, map[string]interface{}{"name": target.Name, "role": target.Role})
 }
 
@@ -878,7 +887,7 @@ func (s *Server) adminSetSettings(w http.ResponseWriter, r *http.Request, actor 
 // ---------------------------------------------------------------- 小工具
 
 func (s *Server) saveCfg(r *http.Request) {
-	if err := s.cfg.Save(s.cfg.confPath()); err != nil {
+	if err := s.persistConfig(); err != nil {
 		s.opsLog(r, "", "config save failed", err.Error())
 	}
 }

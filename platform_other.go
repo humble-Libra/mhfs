@@ -28,3 +28,6 @@ func openURL(url string) error {
 	}
 	return exec.Command(cmd, url).Start()
 }
+
+// markHiddenDir 非 Windows 平台没有隐藏属性，点开头的目录名本身就够用了
+func markHiddenDir(path string) {}

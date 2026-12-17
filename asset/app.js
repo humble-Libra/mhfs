@@ -16,10 +16,13 @@
     var EDIT_MAX = 4 * 1024 * 1024;
     var LANG = document.documentElement.getAttribute("data-lang") === "en" ? "en" : "zh";
     var body = document.body;
-    var maxMB = Number(body.getAttribute("data-max-upload"));
-    var MAX_UPLOAD = (maxMB > 0 ? maxMB : 2048) * 1024 * 1024;
+    var maxAttr = body.getAttribute("data-max-upload");
+    var maxMB = maxAttr == null ? 8192 : Number(maxAttr);
+    // 0 表示不限制，不能再用一个固定上限兜底
+    var MAX_UPLOAD = maxMB > 0 ? maxMB * 1024 * 1024 : Infinity;
     var FOLDER_ZIP = body.getAttribute("data-folder-zip") !== "false";
     var IMAGE_PREVIEW = body.getAttribute("data-image-preview") !== "false";
+    var IS_ADMIN = body.getAttribute("data-admin") === "1";
 
     var ICON_KEYS = {
         folder: 1, file: 1, image: 1, audio: 1, video: 1, archive: 1,
@@ -56,6 +59,8 @@
         "正在上传，请稍候…": "Uploading, please wait…",
         "取消上传": "Cancel upload", "图片": "Image", "视频": "Video", "音频": "Audio",
         "确定删除": "Delete", "吗？": "?", "新密码（至少 4 位）": "New password (min 4 chars)",
+        "删除后将移入回收站。": "Deleted items will be moved to the recycle bin.",
+        "此操作不可撤销。": "This cannot be undone.",
         "当前密码": "Current password", "密码已更新": "Password updated",
         "分享文件": "Share file", "有效期": "Expires in", "提取码（选填）": "Passcode (optional)",
         "生成链接": "Create link", "复制链接": "Copy link", "无需提取码": "No passcode needed",
@@ -118,6 +123,14 @@
         }
         parent.appendChild(content);
         return parent;
+    }
+
+    // 上传上限提示文案：优先用 GB/MB 整数，避免出现 “8G” 这种截断写法
+    function uploadLimitText() {
+        if (!isFinite(MAX_UPLOAD)) return "";
+        var mb = MAX_UPLOAD / (1024 * 1024);
+        if (mb >= 1024) return Math.round(mb / 1024 * 100) / 100 + " GB";
+        return Math.round(mb * 100) / 100 + " MB";
     }
 
     function fmtSize(n) {
@@ -455,7 +468,7 @@
     function initTheme() {
         var saved = null;
         try { saved = localStorage.getItem(THEME_KEY); } catch (e) { saved = null; }
-        applyTheme(saved === "light" ? "light" : "dark");
+        applyTheme(saved === "dark" ? "dark" : "light");
     }
 
     function toggleTheme() {
@@ -546,12 +559,14 @@
         var fileSegs = f.path ? splitPath(f.path) : state.segs.concat([f.name]);
         var kind = previewKind(f);
         var pRaw = rawPath(fileSegs);
+        var isLink = !!(f.link && f.url);
         var tr = el("tr");
         if (f.dir) tr.setAttribute("data-dir", "1");
         // 排序键挂在 tr 上：applySort 用 tr[data-sort-*] 选择行
         tr.setAttribute("data-sort-name", f.name.toLowerCase());
         tr.setAttribute("data-sort-size", f.dir ? "-1" : String(f.size));
         tr.setAttribute("data-sort-time", f.modified || "");
+        if (isLink) tr.setAttribute("data-link", "1");
 
         // 文件名
         var tdName = el("td", "col-name");
@@ -560,11 +575,18 @@
         var cell = el("div", "namecell");
         cell.appendChild(icon(key, "ficon"));
         var a = el("a");
-        a.href = f.dir ? "#" + encPath(fileSegs) : (kind ? previewURL(fileSegs) : sharePath(fileSegs));
-        a.target = f.dir ? "_self" : "_blank";
-        a.rel = "noopener";
-        a.title = f.name;
-        if (kind) {
+        if (isLink) {
+            a.href = f.url;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.title = f.url;
+        } else {
+            a.href = f.dir ? "#" + encPath(fileSegs) : (kind ? previewURL(fileSegs) : sharePath(fileSegs));
+            a.target = f.dir ? "_self" : "_blank";
+            a.rel = "noopener";
+            a.title = f.name;
+        }
+        if (!isLink && kind) {
             a.setAttribute("data-preview", kind);
             a.addEventListener("click", function (e) {
                 e.preventDefault();
@@ -573,19 +595,35 @@
         }
         highlight(a, f.name, state.keyword);
         cell.appendChild(a);
-        // 多选：放在 DOM 末尾、用 CSS order 提到最前，避免打乱既有结构
-        var pick = el("input", "pick");
-        pick.type = "checkbox";
-        pick.checked = !!state.sel[pRaw];
-        pick.setAttribute("data-pick", pRaw);
-        pick.title = "选择";
-        cell.appendChild(pick);
+        // 备注（hfs.comments.txt / descript.ion / *.comment）
+        if (f.note) {
+            var note = el("span", "fnote", f.note);
+            note.title = f.note;
+            cell.appendChild(note);
+        }
+        // 命中次数（下载/预览统计）
+        if (!f.dir && f.hits > 0) {
+            var hits = el("span", "fhits", f.hits + " 次");
+            hits.title = "下载/预览次数";
+            cell.appendChild(hits);
+        }
+        // 多选：放在 DOM 末尾、用 CSS order 提到最前，避免打乱既有结构；链接节点不可选
+        if (!isLink) {
+            var pick = el("input", "pick");
+            pick.type = "checkbox";
+            pick.checked = !!state.sel[pRaw];
+            pick.setAttribute("data-pick", pRaw);
+            pick.title = "选择";
+            cell.appendChild(pick);
+        }
         tdName.appendChild(cell);
         tr.appendChild(tdName);
 
         // 大小（目录可按需计算）
         var tdSize = el("td", "col-size");
-        if (f.dir) {
+        if (isLink) {
+            tdSize.textContent = "链接";
+        } else if (f.dir) {
             if (f._size != null) {
                 tdSize.textContent = fmtSize(f._size) + " · " + f._files + " " + L("个文件") + (f._trunc ? "（" + L("部分统计") + "）" : "");
             } else {
@@ -606,6 +644,11 @@
         // 操作
         var tdOps = el("td", "col-ops");
         var ops = el("div", "ops");
+        if (isLink) {
+            tdOps.appendChild(ops);
+            tr.appendChild(tdOps);
+            return tr;
+        }
 
         if (f.dir && FOLDER_ZIP) {
             ops.appendChild(linkButton("/mini-file/downloaddir" + encPath(fileSegs) + ".zip", "打包下载", "package", true));
@@ -904,7 +947,7 @@
 
     function deletePath(pRaw, isDir) {
         var name = splitPath(pRaw).pop() || pRaw;
-        confirmBox("确定删除" + (isDir ? "目录" : "文件") + ' "' + name + '" 吗？', { danger: true, okText: "删除" })
+        confirmBox("确定删除" + (isDir ? "目录" : "文件") + ' "' + name + '" 吗？' + (IS_ADMIN ? "" : "删除后将移入回收站。"), { danger: true, okText: "删除" })
             .then(function (ok) {
                 if (!ok) return;
                 var fd = new FormData();
@@ -1387,7 +1430,7 @@
         var folder = rawPath(folderSegs);
         var row = up.addRow(file.name, fmtSize(file.size));
         if (file.size > MAX_UPLOAD) {
-            row.fail("超过 " + fmtSize(MAX_UPLOAD) + " 上限");
+            row.fail("超过大小上限（最大 " + uploadLimitText() + "）");
             return Promise.resolve("too-large");
         }
         return exist(folder + "/" + file.name).then(function (found) {
@@ -1408,7 +1451,11 @@
                     xhr.onload = function () {
                         if (xhr.status === 201) { row.ok(); resolve("ok"); }
                         else if (xhr.status === 403) { row.fail("没有上传权限"); resolve("denied"); }
-                        else if (xhr.status === 413) { row.fail("文件过大"); resolve("too-large"); }
+                        else if (xhr.status === 413) {
+                            var limit = uploadLimitText();
+                            row.fail(limit ? "文件过大（上限 " + limit + "）" : "文件过大");
+                            resolve("too-large");
+                        }
                         else if (retriesLeft > 0) { row.set(0); send(retriesLeft - 1); }
                         else { row.fail("上传失败"); resolve("error"); }
                     };
@@ -1627,7 +1674,7 @@
             dom.batchDelete.addEventListener("click", function () {
                 var paths = Object.keys(state.sel);
                 if (!paths.length) return;
-                confirmBox("确定删除选中的 " + paths.length + " 项？此操作不可撤销。").then(function (ok) {
+                confirmBox("确定删除选中的 " + paths.length + " 项？" + (IS_ADMIN ? "此操作不可撤销。" : "删除后将移入回收站。")).then(function (ok) {
                     if (!ok) return;
                     deleteMany(paths);
                 });
@@ -1754,6 +1801,7 @@
         list: list,
         _internals: {
             fmtSize: fmtSize,
+            uploadLimitText: uploadLimitText,
             extOf: extOf,
             splitPath: splitPath,
             rawPath: rawPath,

@@ -20,6 +20,13 @@ var protectedPatterns = []string{
 	"*.pem", "*.key", "*.pfx", "*.p12", "*.jks", "*.keystore", "*.kdbx", "*.ovpn",
 	// 本服务自身的配置（口令明文存放）与运行日志
 	"mhfs.ini", "mini-file.ini", "chfs.ini", "ops.log",
+	// 普通用户删除文件的回收站目录，只允许在磁盘上查看/清理，不能通过接口读写
+	".mhfs-trash",
+	// 上传中的临时文件与 HFS 兼容的备注/元数据文件（备注由服务端读取展示，不直接暴露）
+	".mhfs-upload-*.tmp",
+	"hfs.comments.txt", "descript.ion", "*.comment",
+	// 虚拟目录/事件/目录 flags 定义文件，避免被通过网页改写
+	"hfs.vfs", "hfs.events", "hfs.tpl", "hfs.flags",
 }
 
 func matchAnyPattern(patterns []string, lower string) bool {
@@ -53,10 +60,23 @@ func (s *Server) isProtectedName(name string) bool {
 	}
 	// .ini 默认整体屏蔽：共享目录里随手放的 ini 同样可能带口令。
 	// 确实要共享第三方 ini 时，在配置里写 expose.ini = true。
-	if !s.allowINI && strings.HasSuffix(lower, ".ini") {
+	if !s.allowIniEnabled() && strings.HasSuffix(lower, ".ini") {
 		return true
 	}
 	return false
+}
+
+func (s *Server) allowIniEnabled() bool {
+	s.protMu.RLock()
+	v := s.allowINI
+	s.protMu.RUnlock()
+	return v
+}
+
+func (s *Server) setAllowINI(v bool) {
+	s.protMu.Lock()
+	s.allowINI = v
+	s.protMu.Unlock()
 }
 
 // isDeniedName 内置保护 + ini 里的 hidden 规则
@@ -70,10 +90,13 @@ func (s *Server) isProtectedFile(fi os.FileInfo) bool {
 	if fi == nil {
 		return false
 	}
-	if s.confInfo != nil && os.SameFile(fi, s.confInfo) {
+	s.protMu.RLock()
+	conf, logf := s.confInfo, s.logInfo
+	s.protMu.RUnlock()
+	if conf != nil && os.SameFile(fi, conf) {
 		return true
 	}
-	if s.logInfo != nil && os.SameFile(fi, s.logInfo) {
+	if logf != nil && os.SameFile(fi, logf) {
 		return true
 	}
 	return false
@@ -104,12 +127,24 @@ func (s *Server) relToRoot(osPath string) (string, bool) {
 }
 
 // isDeniedPath 判断某个 OS 路径是否落在保护范围内：
-// 命中配置文件/日志文件本体，或路径中任一段命中保护名单
+// 命中配置文件/日志文件本体，或路径中任一段命中保护名单。
+// Windows 上还会用 GetLongPathName 还原 8.3 短名再判一次，
+// 防止 .env / .ssh 被写成 ENV~1 / SSH~1 绕过名单。
 func (s *Server) isDeniedPath(osPath string) bool {
 	if osPath == "" {
 		return false
 	}
 	clean := filepath.Clean(osPath)
+	if s.isDeniedPathClean(clean) {
+		return true
+	}
+	if lp := longFormPath(clean); lp != "" && !strings.EqualFold(lp, clean) {
+		return s.isDeniedPathClean(lp)
+	}
+	return false
+}
+
+func (s *Server) isDeniedPathClean(clean string) bool {
 	// 绝对路径里任何一段命中内置保护都拒绝。
 	// 否则把根目录直接设为 ~/.ssh 这种，relToRoot 算出来是空串，逐段检查就漏了。
 	if s.isProtectedAbsPath(clean) {
@@ -137,15 +172,25 @@ func (s *Server) isProtectedAbsPath(osPath string) bool {
 		return false
 	}
 	clean := filepath.Clean(osPath)
-	for _, seg := range strings.Split(clean, string(os.PathSeparator)) {
-		if seg == "" || seg == "." {
-			continue
-		}
-		if s.isProtectedName(seg) {
-			return true
+	names := []string{clean}
+	// Windows 8.3 短名按长名同样检查一遍（管理端设根目录等直接调本函数的地方也要挡住）
+	if lp := longFormPath(clean); lp != "" && !strings.EqualFold(lp, clean) {
+		names = append(names, lp)
+	}
+	for _, p := range names {
+		for _, seg := range strings.Split(p, string(os.PathSeparator)) {
+			if seg == "" || seg == "." {
+				continue
+			}
+			if s.isProtectedName(seg) {
+				return true
+			}
 		}
 	}
-	if s.confInfo != nil || s.logInfo != nil {
+	s.protMu.RLock()
+	hasInfo := s.confInfo != nil || s.logInfo != nil
+	s.protMu.RUnlock()
+	if hasInfo {
 		if fi, err := os.Stat(clean); err == nil && s.isProtectedFile(fi) {
 			return true
 		}

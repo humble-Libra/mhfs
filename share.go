@@ -37,7 +37,7 @@ func (s *Server) shareSecret() string {
 	sec = s.cfg.ShareSecret
 	s.cfg.mu.Unlock()
 	// 密钥必须跨重启保留，否则已发出的链接全部失效
-	s.cfg.Save(s.cfg.confPath())
+	s.persistConfig()
 	return sec
 }
 

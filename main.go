@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -36,6 +37,17 @@ var (
 	buildTime = "unknown"
 )
 
+// guiDefault：Windows 下默认进入图形界面（无参数双击即开窗口）。
+// 仍可用 -console 强制控制台；保留 -X main.guiDefault=1 作为显式标记（兼容旧构建脚本）。
+var guiDefault = ""
+
+// GUI 启动阶段（HTTP 监听/共享目录校验）产生的提示，交给 runGUI 显示在窗口里，
+// 让用户能在图形界面内直接修正端口或目录，而不是启动失败就直接退出。
+var (
+	guiInitialNotice string
+	guiStartFailed   bool
+)
+
 type Server struct {
 	cfg        *Config
 	Roots      []string
@@ -48,11 +60,16 @@ type Server struct {
 	srvMu      sync.Mutex
 	srv        *http.Server
 
-	confAbs  string      // 配置文件绝对路径，永不对外暴露
-	logAbs   string      // 运行日志绝对路径，永不对外暴露
-	confInfo os.FileInfo // 配置文件身份，用于识别改名/短名/硬链接
+	protMu   sync.RWMutex // 保护 confInfo/logInfo/allowINI，Save 刷新配置身份时会并发读写
+	confAbs  string       // 配置文件绝对路径，永不对外暴露
+	logAbs   string       // 运行日志绝对路径，永不对外暴露
+	confInfo os.FileInfo  // 配置文件身份，用于识别改名/短名/硬链接
 	logInfo  os.FileInfo
-	allowINI bool // expose.ini = true 时允许共享 .ini
+	allowINI bool        // expose.ini = true 时允许共享 .ini
+	vfs      *vfsTree    // 虚拟目录/链接节点（hfs.vfs），可为空
+	stats    *statsStore // 下载/预览 Hits 统计，可为空
+	connMu   sync.Mutex
+	conns    map[string]int // 每 IP 进行中的请求数（max.conn）
 }
 
 // start 启动（或重启）HTTP 监听
@@ -90,6 +107,9 @@ func (s *Server) start() error {
 }
 
 func (s *Server) shutdown() {
+	if s.stats != nil {
+		s.stats.flush() // 退出/重启前把未落盘的 Hits 统计写回磁盘
+	}
 	s.srvMu.Lock()
 	srv := s.srv
 	s.srvMu.Unlock()
@@ -121,27 +141,30 @@ func usage() {
 	fmt.Fprintf(out, T("选项:\n", "options:\n"))
 	flag.PrintDefaults()
 	fmt.Fprintf(out, T("\n示例:\n", "\nexamples:\n"))
-	fmt.Fprintf(out, T("  %s                      共享当前目录，监听 80 端口，并进入管理控制台\n",
-		"  %s                      share the current dir on port 80 and open the console\n"), os.Args[0])
+	fmt.Fprintf(out, T("  %s                      共享当前目录，监听 80 端口（Windows 默认打开图形界面）\n",
+		"  %s                      share the current dir on port 80 (opens the GUI on Windows)\n"), os.Args[0])
 	fmt.Fprintf(out, "  %s -path \"D:\\share\" -port 8080\n", os.Args[0])
 	fmt.Fprintf(out, T("  %s -file mini-file.ini   使用配置文件\n", "  %s -file mini-file.ini   use a config file\n"), os.Args[0])
-	fmt.Fprintf(out, T("\n启动后在控制台输入 help 可随时修改密码、增删用户、调整端口与权限。\n",
-		"\nAfter startup, type help in the console to manage passwords, users, ports and permissions.\n"))
+	fmt.Fprintf(out, T("  %s -console              强制使用命令行控制台（不进图形界面）\n",
+		"  %s -console              force the text console instead of the GUI\n"), os.Args[0])
+	fmt.Fprintf(out, T("\nWindows 默认进入图形界面，所有参数都能在窗口“其他设置…”里修改；-console 下输入 help 也可改。\n",
+		"\nOn Windows the GUI opens by default and all settings can be edited in \"Other settings…\"; with -console type help.\n"))
 }
 
 func main() {
 	var confFile, confPath string
 	var port uint
-	var showVer, forceConsole, autoOpen bool
+	var showVer, forceConsole, autoOpen, forceGUI bool
 
 	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	flag.CommandLine.SetOutput(os.Stdout)
-	flag.StringVar(&confFile, "file", "", "Configuration file.")
+	flag.StringVar(&confFile, "file", "", "Configuration file (default: user config dir).")
 	flag.StringVar(&confPath, "path", ".", "Shared directories, separated by '|'.")
 	flag.UintVar(&port, "port", 80, "HTTP listening port.")
 	flag.BoolVar(&showVer, "version", false, "Print version.")
-	flag.BoolVar(&forceConsole, "console", false, "Force the interactive console (no terminal detected).")
+	flag.BoolVar(&forceConsole, "console", false, "Force the interactive text console instead of the GUI.")
 	flag.BoolVar(&autoOpen, "open", true, "Open the browser after startup.")
+	flag.BoolVar(&forceGUI, "gui", false, "Start with the graphical window (Windows only, default there).")
 	flag.Usage = usage
 
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
@@ -160,24 +183,49 @@ func main() {
 		return
 	}
 
+	// Windows 默认优先图形界面；-console 强制控制台，-gui 强制图形界面（非 Windows 报错）
+	if forceGUI && !guiSupported {
+		fatal("当前平台不提供图形界面，请去掉 -gui 使用命令行/控制台版本")
+	}
+	guiMode := guiSupported && !forceConsole || forceGUI || guiDefault == "1"
+
 	cfg := defaultConfig()
 	cfg.Port = int(port)
 	cfg.RootPaths = splitPaths(confPath)
 	cfg.ConfFile = confFile
 
-	// 未显式指定 -file 时，自动读取当前目录的 mhfs.ini（兼容旧的 mini-file.ini / chfs.ini），
-	// 否则每次启动都读不到上次控制台保存的账户，反复提示"创建管理员"
+	// 未显式指定 -file 时，配置文件放到用户级配置目录（Windows: %APPDATA%\mini-file\mhfs.ini，
+	// Linux/macOS 用系统对应的用户配置目录），和常见软件一致，不再随手写到当前目录。
+	// 兼容旧版本：目标文件不存在而当前目录有 mhfs.ini / mini-file.ini / chfs.ini 时自动迁移过去。
 	if cfg.ConfFile == "" {
-		for _, name := range []string{"mhfs.ini", "mini-file.ini", "chfs.ini"} {
-			if st, e := os.Stat(name); e == nil && !st.IsDir() {
-				cfg.ConfFile = name
-				break
+		defPath := defaultConfigPath()
+		if st, e := os.Stat(defPath); e == nil && !st.IsDir() {
+			cfg.ConfFile = defPath
+		} else {
+			var legacy string
+			if wd, e := os.Getwd(); e == nil {
+				legacy = findLegacyConfigIn(wd)
+			}
+			if legacy != "" {
+				if err := migrateConfigFile(legacy, defPath); err != nil {
+					fmt.Printf("  "+T("[提示] 旧配置文件迁移失败（%v），继续使用原路径：%s\n",
+						"[warn] failed to migrate legacy config (%v), keep using %s\n"), err, legacy)
+					cfg.ConfFile = legacy
+				} else {
+					fmt.Println("  " + T("已把旧配置迁移到用户目录: ", "migrated legacy config to: ") + defPath)
+					cfg.ConfFile = defPath
+				}
+			} else {
+				cfg.ConfFile = defPath
 			}
 		}
 	}
 	if cfg.ConfFile != "" {
-		if err := loadConfig(cfg.ConfFile, cfg); err != nil {
-			fatal(fmt.Sprintf("Error on --file=\"%s\": %v", cfg.ConfFile, err))
+		if _, statErr := os.Stat(cfg.ConfFile); statErr == nil || confFile != "" {
+			// 显式 -file 给了不存在的文件时保持原来的报错行为；默认路径首次启动时还没有文件，正常跳过
+			if err := loadConfig(cfg.ConfFile, cfg); err != nil {
+				fatal(fmt.Sprintf("Error on --file=\"%s\": %v", cfg.ConfFile, err))
+			}
 		}
 	}
 	// 命令行显式给出的 -port / -path 优先级高于配置文件
@@ -195,72 +243,62 @@ func main() {
 	}
 	setLang(resolveLang(cfg.Lang, os.Getenv("LANG")+" "+os.Getenv("LC_ALL")))
 
+	var badRoots []string
 	for _, r := range cfg.RootPaths {
 		st, err := os.Stat(r)
 		if err != nil || !st.IsDir() {
-			fatal(fmt.Sprintf(tr("共享目录不可用: %s"), r))
+			if !guiMode {
+				fatal(fmt.Sprintf(tr("共享目录不可用: %s"), r))
+			}
+			badRoots = append(badRoots, r)
 		}
+	}
+	if len(badRoots) > 0 {
+		guiInitialNotice += fmt.Sprintf(T("[警告] 共享目录不可用: %s（可在界面里点“更换目录…”修正）\r\n",
+			"[warn] shared folder not available: %s (use \"Change folder…\" to fix)\r\n"), strings.Join(badRoots, " | "))
 	}
 
-	s := &Server{cfg: cfg, Roots: cfg.RootPaths, guard: newLoginGuard(), shareGuard: newLoginGuard(), allowINI: cfg.ExposeINI}
-	if cfg.ConfFile != "" {
-		if abs, err := filepath.Abs(cfg.ConfFile); err == nil {
-			s.confAbs = abs
-			if fi, e := os.Stat(abs); e == nil {
-				s.confInfo = fi
-			}
-		}
-	}
-	if cfg.LogDir != "" {
-		os.MkdirAll(cfg.LogDir, 0o755)
-		logPath := cfg.LogDir + string(os.PathSeparator) + "ops.log"
-		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-		if err == nil {
-			s.logFile = f
-			if abs, e := filepath.Abs(logPath); e == nil {
-				s.logAbs = abs
-				if fi, e2 := os.Stat(abs); e2 == nil {
-					s.logInfo = fi
-				}
-			}
-		}
-	}
-
-	tpl, err := template.ParseFS(webFS, "web/index.html")
+	s, err := buildServer(cfg)
 	if err != nil {
-		fatal(tr("页面模板加载失败: ") + err.Error())
+		fatal(err.Error())
 	}
-	s.tpl = tpl
 
 	warnStartup(cfg)
 	warnIfConfExposed(s)
 
-	sub, err := fs.Sub(assetFS, "asset")
-	if err != nil {
-		fatal(err.Error())
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/mini-file/", s.handleAPI)
-	mux.Handle("/asset/", http.StripPrefix("/asset/", http.FileServer(http.FS(sub))))
-	mux.HandleFunc("/webdav/", s.handleWebdav)
-	mux.HandleFunc("/webdav", s.handleWebdav)
-	mux.HandleFunc("/s", s.handleShare)
-	mux.HandleFunc("/admin", s.handleAdminPage)
-	mux.HandleFunc("/", s.handleIndex)
-
-	s.handler = s.allowFilter(s.secureHeaders(mux))
-
 	if err := s.start(); err != nil {
-		if strings.Contains(err.Error(), "Only one usage of each socket address") ||
-			strings.Contains(err.Error(), "address already in use") ||
-			strings.Contains(err.Error(), "通常每个套接字地址") {
-			fatal(fmt.Sprintf(tr("端口 %d 已被占用，请用 -port 换一个端口"), cfg.Port))
+		if guiMode {
+			// 图形界面模式下不直接退出：把错误带到窗口里，用户可以改端口/目录后点“启动”
+			msg := ""
+			if strings.Contains(err.Error(), "Only one usage of each socket address") ||
+				strings.Contains(err.Error(), "address already in use") ||
+				strings.Contains(err.Error(), "通常每个套接字地址") {
+				msg = fmt.Sprintf(tr("端口 %d 已被占用，请在界面里改端口后点“重启服务”"), cfg.Port)
+			} else if strings.Contains(err.Error(), "Access is denied") || strings.Contains(err.Error(), "拒绝访问") {
+				msg = fmt.Sprintf(tr("端口 %d 无权限监听，请换用 1024 以上的端口"), cfg.Port)
+			} else {
+				msg = tr("服务启动失败: ") + err.Error()
+			}
+			guiStartFailed = true
+			guiInitialNotice += "[错误] " + msg + "\r\n"
+		} else {
+			if strings.Contains(err.Error(), "Only one usage of each socket address") ||
+				strings.Contains(err.Error(), "address already in use") ||
+				strings.Contains(err.Error(), "通常每个套接字地址") {
+				fatal(fmt.Sprintf(tr("端口 %d 已被占用，请用 -port 换一个端口"), cfg.Port))
+			}
+			if strings.Contains(err.Error(), "Access is denied") || strings.Contains(err.Error(), "拒绝访问") {
+				fatal(fmt.Sprintf(tr("端口 %d 无权限监听，请换用 1024 以上的端口"), cfg.Port))
+			}
+			fatal(tr("服务启动失败: ") + err.Error())
 		}
-		if strings.Contains(err.Error(), "Access is denied") || strings.Contains(err.Error(), "拒绝访问") {
-			fatal(fmt.Sprintf(tr("端口 %d 无权限监听，请换用 1024 以上的端口"), cfg.Port))
-		}
-		fatal(tr("服务启动失败: ") + err.Error())
 	}
+
+	// 图形界面（Windows 默认进入；或 -gui 强制指定）
+	if guiMode {
+		os.Exit(runGUI(s, autoOpen))
+	}
+
 	printBanner(cfg)
 
 	// 自动开浏览器：交互模式下等"要不要创建管理员"那一问结束再开，
@@ -294,6 +332,92 @@ func main() {
 	fmt.Println(tr("\n正在停止服务..."))
 	s.shutdown()
 	fmt.Println(tr("服务已停止"))
+}
+
+// buildServer 按配置组装 Server：打开操作日志、解析页面模板、挂路由与中间件。
+// 控制台版与 GUI 版共用，保证两条入口行为一致。
+func buildServer(cfg *Config) (*Server, error) {
+	s := &Server{cfg: cfg, Roots: cfg.RootPaths, guard: newLoginGuard(), shareGuard: newLoginGuard(), allowINI: cfg.ExposeINI}
+	if vf := vfsDefaultPath(cfg); vf != "" {
+		if tree, err := loadVFSTree(vf); err != nil {
+			fmt.Printf("[警告] 虚拟目录定义读取失败（%s）: %v\n", vf, err)
+		} else if tree != nil {
+			s.vfs = tree
+		}
+	}
+	s.stats = newStatsStore(statsFile(cfg))
+	if cfg.ConfFile != "" {
+		s.refreshConfInfo()
+	}
+	if cfg.LogDir != "" {
+		os.MkdirAll(cfg.LogDir, 0o755)
+		logPath := cfg.LogDir + string(os.PathSeparator) + "ops.log"
+		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err == nil {
+			s.logFile = f
+			if abs, e := filepath.Abs(logPath); e == nil {
+				s.logAbs = abs
+				if fi, e2 := os.Stat(abs); e2 == nil {
+					s.logInfo = fi
+				}
+			}
+		}
+	}
+
+	tpl, err := template.ParseFS(webFS, "web/index.html")
+	if err != nil {
+		return nil, errors.New(tr("页面模板加载失败: ") + err.Error())
+	}
+	s.tpl = tpl
+
+	sub, err := fs.Sub(assetFS, "asset")
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mini-file/", s.handleAPI)
+	mux.Handle("/asset/", http.StripPrefix("/asset/", http.FileServer(http.FS(sub))))
+	mux.HandleFunc("/webdav/", s.handleWebdav)
+	mux.HandleFunc("/webdav", s.handleWebdav)
+	mux.HandleFunc("/s", s.handleShare)
+	mux.HandleFunc("/admin", s.handleAdminPage)
+	mux.HandleFunc("/", s.handleIndex)
+
+	s.handler = s.banFilter(s.allowFilter(s.connLimit(s.secureHeaders(s.gzipFilter(mux)))))
+	return s, nil
+}
+
+// gzipFilter 按 html.gzip 配置压缩文本类响应（HTML/JSON/CSS/JS 等）。
+// 跳过 HEAD、Range、204/304 与非文本类型，避免破坏断点续传和下载长度。
+func (s *Server) gzipFilter(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead || r.Header.Get("Range") != "" ||
+			!strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") ||
+			strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		s.cfg.mu.RLock()
+		enabled := s.cfg.HTMLGzip
+		s.cfg.mu.RUnlock()
+		if !enabled {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		next.ServeHTTP(gw, r)
+		gw.finish()
+	})
+}
+
+func compressibleType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
+	switch ct {
+	case "text/html", "text/plain", "text/css", "text/javascript", "application/javascript",
+		"application/json", "application/xml", "text/xml", "image/svg+xml":
+		return true
+	}
+	return false
 }
 
 func printBanner(cfg *Config) {
@@ -335,7 +459,7 @@ func warnIfConfExposed(s *Server) {
 	}
 	fmt.Printf("   [安全] 配置文件 %s 位于共享目录内，已在列表/下载/搜索/打包中屏蔽\n",
 		filepath.Base(s.confAbs))
-	if !s.allowINI {
+	if !s.allowIniEnabled() {
 		fmt.Println("   [安全] .ini 文件默认整体不对外暴露；确需共享可在配置中写 expose.ini = true")
 	}
 	fmt.Println()
@@ -472,11 +596,105 @@ func (s *Server) allowFilter(next http.Handler) http.Handler {
 	})
 }
 
+// urlPathForHash 把 URL 路径编码成前端 hash 路由（#/段/段）
+func urlPathForHash(p string) string {
+	segs := strings.Split(strings.Trim(cleanVFSURL(p), "/"), "/")
+	out := make([]string, 0, len(segs))
+	for _, seg := range segs {
+		if seg != "" {
+			out = append(out, url.PathEscape(seg))
+		}
+	}
+	return "/#/" + strings.Join(out, "/")
+}
+
+// serveDirectPath 处理直接访问 /xxx 的请求：
+//   - VFS 链接节点 -> 302 跳转；VFS 虚拟目录 -> 跳到单页对应路径
+//   - 真实目录 -> 依次查找 default.docs（URL 以 ~nodefault 结尾则跳过），找不到就跳到单页
+//   - 真实文件 -> 复用 servePathIn（权限、Range、ETag、Hits 一并生效）
+func (s *Server) serveDirectPath(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	p := cleanVFSURL(r.URL.Path)
+	nodefault := false
+	if strings.HasSuffix(strings.ToLower(p), "~nodefault") {
+		nodefault = true
+		p = cleanVFSURL(strings.TrimSuffix(p[:len(p)-len("~nodefault")], "/"))
+	}
+	if s.hasHiddenSegment(p) {
+		http.NotFound(w, r)
+		return
+	}
+	if s.vfs != nil {
+		if vn, exact := s.vfs.exact(p); exact {
+			switch vn.Type {
+			case "link":
+				if !s.can(r, vfsPseudo(vn.Path), PermR) {
+					http.Error(w, "Forbidden", http.StatusForbidden)
+					return
+				}
+				http.Redirect(w, r, vn.Target, http.StatusFound)
+				return
+			case "dir":
+				if !s.can(r, vfsPseudo(vn.Path), PermR) {
+					http.Error(w, "Forbidden", http.StatusForbidden)
+					return
+				}
+				http.Redirect(w, r, urlPathForHash(p), http.StatusFound)
+				return
+			}
+		}
+	}
+	osPath, ok := s.resolveFor(r, p)
+	if !ok || s.isDeniedPath(osPath) || !s.can(r, osPath, PermR) {
+		http.NotFound(w, r)
+		return
+	}
+	st, err := os.Stat(osPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !st.IsDir() {
+		s.servePathIn(w, r, p, true, s.rootsOf(r))
+		return
+	}
+	if !nodefault {
+		for _, doc := range s.cfg.defaultDocs() {
+			if badName(doc) {
+				continue
+			}
+			cand := filepath.Join(osPath, doc)
+			if s.isDeniedPath(cand) || !s.insideFor(r, cand) || !s.can(r, cand, PermR) {
+				continue
+			}
+			if fi, e := os.Stat(cand); e == nil && !fi.IsDir() {
+				ct := ""
+				switch strings.ToLower(filepath.Ext(doc)) {
+				case ".html", ".htm":
+					ct = "text/html; charset=utf-8"
+				}
+				s.servePathInCT(w, r, strings.TrimRight(p, "/")+"/"+doc, true, s.rootsOf(r), ct)
+				return
+			}
+		}
+	}
+	http.Redirect(w, r, urlPathForHash(p), http.StatusFound)
+}
+
 // handleWebdav 见 webdav.go：PROPFIND/GET/PUT/MKCOL/DELETE/COPY/MOVE/LOCK
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/robots.txt" {
+		s.serveRobots(w, r)
+		return
+	}
 	if r.URL.Path != "/" {
-		http.NotFound(w, r)
+		// 非单页入口的真实路径：链接节点跳转、目录默认文档、直接文件下载
+		s.serveDirectPath(w, r)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {

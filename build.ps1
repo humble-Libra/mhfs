@@ -18,7 +18,8 @@ param(
     [string]$Version = "",
     [ValidateSet("amd64", "386", "arm64")][string]$Arch = "amd64",
     [switch]$Ci,
-    [switch]$Upx
+    [switch]$Upx,
+    [switch]$NoGui
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -70,15 +71,31 @@ try {
     $f = Get-Item $out
     Write-Host ("built dist\mhfs.exe  {0:N0} bytes ({1:N1} MB)  version={2}  windows/{3}" -f $f.Length, ($f.Length / 1MB), $Version, $Arch)
 
+    # GUI 版：与控制台版同一份代码，仅链接参数不同 —— -H=windowsgui 不弹黑框。
+    # Windows 下两个 exe 默认都优先进入图形窗口（-console 强制控制台）；guiDefault=1 仍保留作为显式标记
+    $gui = $null
+    if (-not $NoGui) {
+        $guiOut = Join-Path $dist "mhfs-gui.exe"
+        & $go build -trimpath -buildvcs=false -ldflags "-s -w -buildid= -H=windowsgui -X main.version=$Version -X main.guiDefault=1" -o $guiOut .
+        if ($LASTEXITCODE -ne 0) { throw "gui build failed" }
+        $gui = Get-Item $guiOut
+        Write-Host ("built dist\mhfs-gui.exe  {0:N0} bytes ({1:N1} MB)  version={2}  windows/{3}" -f $gui.Length, ($gui.Length / 1MB), $Version, $Arch)
+    }
+
     if ($Upx) {
         $upx = Get-Command upx -ErrorAction SilentlyContinue
         if (-not $upx) {
             Write-Warning "未找到 upx，已跳过压缩；安装：winget install upx"
         } else {
-            & $upx.Source --best --lzma $out | Out-Null
-            if ($LASTEXITCODE -ne 0) { Write-Warning "upx 压缩失败，保留未压缩产物" }
-            $g = Get-Item $out
-            Write-Host ("upx: {0:N1} MB -> {1:N1} MB" -f ($f.Length / 1MB), ($g.Length / 1MB))
+            $targets = @($out)
+            if ($gui) { $targets += $gui.FullName }
+            foreach ($t in $targets) {
+                $before = (Get-Item $t).Length
+                & $upx.Source --best --lzma $t | Out-Null
+                if ($LASTEXITCODE -ne 0) { Write-Warning "upx 压缩失败，保留未压缩产物: $t" }
+                $after = (Get-Item $t).Length
+                Write-Host ("upx: {0}: {1:N1} MB -> {2:N1} MB" -f (Split-Path -Leaf $t), ($before / 1MB), ($after / 1MB))
+            }
         }
     }
 } finally {

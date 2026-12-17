@@ -50,6 +50,18 @@ type Config struct {
 	ExposeINI      bool     // 允许共享 .ini 文件（默认关闭，防止配置里的口令泄露）
 	Lang           string   // 界面语言：zh / en / auto（auto 跟随浏览器 Accept-Language）
 	ShareSecret    string   // 分享链接签名密钥，首次创建分享时生成并写入 ini
+	DefaultDocs    []string // 目录默认文档（default.docs），空=不启用
+	HTMLGzip       bool     // 对 HTML/JSON 等文本响应做 gzip 压缩（html.gzip）
+	UploadAutoNum  bool     // 上传同名文件时自动编号 name (1).ext（upload.autonumber）
+	MinFreeSpace   int      // 上传前要求的最小磁盘余量（MB，min.free.space），0=不检查
+	UploadFilter   []string // 上传文件过滤掩码（upload.filter，通配符，命中即拒绝）
+	VFSFile        string   // 虚拟目录定义文件（vfs.file），空=配置目录下的 hfs.vfs
+	BanList        []string // IP/CIDR 黑名单（ban.list），命中直接 403
+	RefererAllow   []string // 防盗链允许来源（referer.allow），空=不检查
+	Robots         bool     // 提供 /robots.txt 并禁止抓取（robots）
+	MaxConn        int      // 每 IP 最大并发连接数（max.conn），0=不限
+	MaxSpeed       int      // 单响应限速 KB/s（max.speed），0=不限
+	EventsFile     string   // 事件钩子文件（events.file），空=配置目录下的 hfs.events
 	Accounts       map[string]*Account
 	Order          []string
 	ConfFile       string
@@ -63,11 +75,27 @@ func defaultConfig() *Config {
 		ImagePreview:   true,
 		SessionTimeout: 30,
 		FileRemove:     1,
-		MaxUpload:      2048,
+		MaxUpload:      8192,
+		DefaultDocs:    []string{"index.html", "index.htm"},
+		HTMLGzip:       true,
+		UploadFilter:   defaultUploadFilter(),
 		Accounts:       map[string]*Account{},
 		HTMLTitle:      "Mini File",
 		Lang:           "auto",
 	}
+}
+
+// defaultUploadFilter 上传默认拒绝的文件名通配符（小写匹配）；*.lnk 另有硬编码兜底
+func defaultUploadFilter() []string {
+	return []string{"*.lnk", "desktop.ini", "thumbs.db", "hfs.events", "hfs.tpl", "hfs.vfs",
+		"hfs.comments.txt", "descript.ion", "hfs.flags", "*.comment", "*.md5"}
+}
+
+// defaultDocs 返回默认文档名副本
+func (c *Config) defaultDocs() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return append([]string(nil), c.DefaultDocs...)
 }
 
 func splitPaths(s string) []string {
@@ -252,4 +280,103 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// ---------------------------------------------------------------- 配置文件位置
+
+const (
+	confAppDir   = "mini-file"
+	confFileName = "mhfs.ini"
+)
+
+// legacyConfNames 旧版本默认在程序当前目录查找/保存的配置文件名，启动时自动迁移
+var legacyConfNames = []string{"mhfs.ini", "mini-file.ini", "chfs.ini"}
+
+// defaultConfigPath 用户级配置目录，和常见软件一致：
+// Windows: %APPDATA%\mini-file\mhfs.ini；macOS: ~/Library/Application Support/mini-file/mhfs.ini；
+// Linux: $XDG_CONFIG_HOME/mini-file/mhfs.ini（默认 ~/.config/mini-file/mhfs.ini）。
+func defaultConfigPath() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, confAppDir, confFileName)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, "."+confAppDir, confFileName)
+	}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		return filepath.Join(wd, confFileName)
+	}
+	return confFileName
+}
+
+// findLegacyConfigIn 在指定目录里按优先级找旧版本留下的配置文件
+func findLegacyConfigIn(dir string) string {
+	for _, name := range legacyConfNames {
+		p := filepath.Join(dir, name)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+// migrateConfigFile 把旧位置的配置迁移到用户级配置目录。
+// 目标已存在时不覆盖；跨卷时退化为复制（临时文件 + rename）+ 删除旧文件。
+func migrateConfigFile(oldPath, newPath string) error {
+	if st, err := os.Stat(newPath); err == nil && !st.IsDir() {
+		return nil // 目标已有配置，保留目标
+	}
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(oldPath, newPath); err == nil {
+		return nil
+	}
+	raw, err := os.ReadFile(oldPath)
+	if err != nil {
+		return err
+	}
+	tmp := newPath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, newPath); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Remove(oldPath)
+}
+
+// persistConfig 保存配置并刷新配置文件的身份信息。
+// Save 采用"临时文件 + rename"替换文件，替换后旧的 confInfo 指向已删除文件，
+// 不刷新的话按文件身份识别配置文件的保护（自定义配置名等场景）会整体失效。
+func (s *Server) persistConfig() error {
+	// 未绑定配置文件的实例（测试/临时 Server）不允许写默认用户配置目录，
+	// 否则一个失败的测试就可能把用户真实的 %APPDATA%\mini-file\mhfs.ini 覆盖掉
+	if s.cfg == nil || s.cfg.ConfFile == "" {
+		return nil
+	}
+	if err := s.cfg.Save(s.cfg.confPath()); err != nil {
+		return err
+	}
+	s.refreshConfInfo()
+	return nil
+}
+
+// refreshConfInfo 重新读取配置文件的 FileInfo（供 Save 之后更新保护身份）
+func (s *Server) refreshConfInfo() {
+	if s.cfg == nil {
+		return
+	}
+	abs, err := filepath.Abs(s.cfg.confPath())
+	if err != nil {
+		return
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return
+	}
+	s.protMu.Lock()
+	s.confAbs = abs
+	s.confInfo = fi
+	s.protMu.Unlock()
 }

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +31,10 @@ type fileEntry struct {
 	Mask      string `json:"mask"`
 	GuestMask string `json:"guestMask"`
 	HasSubDir bool   `json:"hasSubDir"`
+	Note      string `json:"note,omitempty"` // 文件备注（hfs.comments.txt / descript.ion / *.comment）
+	Hits      int64  `json:"hits,omitempty"` // 下载/预览次数
+	Link      bool   `json:"link,omitempty"` // VFS 链接节点
+	URL       string `json:"url,omitempty"`  // 链接目标
 }
 
 type listResp struct {
@@ -387,7 +392,19 @@ func (s *Server) entryFor(r *http.Request, name, urlPath, osPath string, fi os.F
 
 func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 	r.ParseMultipartForm(32 << 20)
-	_, osPath, ok := s.pathFor(r, "filepath")
+	urlPath := normalizeURLPath(formVal(r, "filepath"))
+	if s.hasHiddenSegment(urlPath) {
+		s.bad(w)
+		return
+	}
+	// 纯虚拟目录 / 外部链接节点没有磁盘路径，单独列出
+	if s.vfs != nil {
+		if vn, exact := s.vfs.exact(urlPath); exact && (vn.Type == "dir" || vn.Type == "link") {
+			s.apiFilesVFS(w, r, vn, urlPath)
+			return
+		}
+	}
+	urlPath, osPath, ok := s.pathFor(r, "filepath")
 	if !ok {
 		s.bad(w)
 		return
@@ -404,6 +421,7 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 				resp.Files = append(resp.Files, s.entryFor(r, rootTag(root, roots), "", root, st, false))
 			}
 		}
+		resp.Files = s.appendVFSChildren(r, urlPath, resp.Files)
 		jsonOK(w, http.StatusOK, resp)
 		return
 	}
@@ -431,10 +449,15 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var dirs, files []fileEntry
+		comments := readDirComments(osPath)
+		dflags, starFlags := readDirFlags(osPath)
 		for _, e := range ents {
 			info, err := e.Info()
 			if err != nil || s.isProtectedEntry(e.Name(), info) {
 				continue
+			}
+			if starFlags.merge(dflags[strings.ToLower(e.Name())]).Hidden {
+				continue // hfs.flags: hidden
 			}
 			full := filepath.Join(osPath, e.Name())
 			cm := s.maskOf(r, full)
@@ -444,6 +467,10 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			fe := s.entryFor(r, e.Name(), "", full, info, true)
+			if !info.IsDir() {
+				fe.Note = comments[strings.ToLower(e.Name())]
+				fe.Hits = s.stats.get(full)
+			}
 			if info.IsDir() {
 				dirs = append(dirs, fe)
 			} else {
@@ -454,11 +481,15 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(dirs, func(i, j int) bool { return byName(dirs[i], dirs[j]) })
 		sort.Slice(files, func(i, j int) bool { return byName(files[i], files[j]) })
 		resp.Files = append(append(resp.Files, dirs...), files...)
+		// 同名时 VFS 节点优先（appendVFSChildren 会跳过已存在的名字）
+		resp.Files = s.appendVFSChildren(r, urlPath, resp.Files)
 		// 目录完全不可读且没有任何可见子项：按无权限处理，避免"空目录"泄露存在性
 		if mask&PermR == 0 && len(resp.Files) == 0 {
 			s.deny(w)
 			return
 		}
+	} else {
+		resp.Files = s.appendVFSChildren(r, urlPath, resp.Files)
 	}
 	jsonOK(w, http.StatusOK, resp)
 }
@@ -528,6 +559,9 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 			if mask&PermR == 0 {
 				return nil
 			}
+			if s.diskFlagsFor(p).Hidden {
+				return nil
+			}
 			// offset 之前的命中只计数，不返回，实现"加载更多"
 			if seen < offset {
 				seen++
@@ -545,6 +579,8 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 			return nil
 		})
 	}
+	// VFS 节点（有读权限且未 hidden）也参与搜索
+	resp.Files = append(resp.Files, s.searchVFSNodes(r, kw, pageSize-len(resp.Files))...)
 	jsonOK(w, http.StatusOK, resp)
 }
 
@@ -593,7 +629,7 @@ func (s *Server) apiSession(w http.ResponseWriter, r *http.Request) {
 		s.cfg.mu.Lock()
 		acc.Password = hashPassword(pwd)
 		s.cfg.mu.Unlock()
-		if err := s.cfg.Save(s.cfg.confPath()); err != nil {
+		if err := s.persistConfig(); err != nil {
 			s.opsLog(r, acc.Name, "password hash upgrade failed", err.Error())
 		}
 	}
@@ -624,7 +660,10 @@ func (s *Server) apiNewDir(w http.ResponseWriter, r *http.Request) {
 		s.oops(w)
 		return
 	}
-	s.opsLog(r, userName(r), "created directory", urlPath)
+	if !s.flagsFor(urlPath, osPath).NoLog {
+		s.opsLog(r, userName(r), "created directory", urlPath)
+	}
+	s.fireEvent(r, "mkdir", urlPath, osPath, filepath.Base(osPath))
 	w.WriteHeader(http.StatusCreated)
 }
 
@@ -667,7 +706,10 @@ func (s *Server) apiRename(w http.ResponseWriter, r *http.Request) {
 		s.oops(w)
 		return
 	}
-	s.opsLog(r, userName(r), "renamed", oldURL+" -> "+newURL)
+	if !s.flagsFor(oldURL, oldPath).NoLog {
+		s.opsLog(r, userName(r), "renamed", oldURL+" -> "+newURL)
+	}
+	s.fireEvent(r, "rename", oldURL, newPath, filepath.Base(newPath))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -697,19 +739,39 @@ func (s *Server) apiRemove(w http.ResponseWriter, r *http.Request) {
 		s.deny(w)
 		return
 	}
+	acc, _ := s.accountOf(r)
 	// 目录里如果有被 rule.none 单独禁掉的子项，整目录删会连带删掉它们
 	if st.IsDir() {
-		acc, _ := s.accountOf(r)
 		if p, blocked := s.noneChild(acc, osPath); blocked {
 			jsonErr(w, http.StatusForbidden, "permission denied: "+p)
 			return
 		}
 	}
-	if err := os.RemoveAll(osPath); err != nil {
-		s.oops(w)
-		return
+	user := userName(r)
+	if user == "" && acc != nil {
+		user = acc.Name
 	}
-	s.opsLog(r, userName(r), "removed", urlPath)
+	nolog := s.flagsFor(urlPath, osPath).NoLog
+	if acc != nil && acc.IsAdmin() {
+		// 管理组删除才是真正删除
+		if err := os.RemoveAll(osPath); err != nil {
+			s.oops(w)
+			return
+		}
+		if !nolog {
+			s.opsLog(r, user, "removed permanently", urlPath)
+		}
+	} else {
+		// 普通用户/匿名删除与 Windows 删除一致：先移入回收站，不再直接销毁
+		if _, err := s.moveToTrash(append(s.rootsOf(r), s.vfsRealDirs()...), osPath, urlPath, user); err != nil {
+			s.oops(w)
+			return
+		}
+		if !nolog {
+			s.opsLog(r, user, "removed to recycle bin", urlPath)
+		}
+	}
+	s.fireEvent(r, "delete", urlPath, osPath, filepath.Base(osPath))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -770,12 +832,19 @@ func (s *Server) apiText(w http.ResponseWriter, r *http.Request, create bool) {
 		s.oops(w)
 		return
 	}
+	nolog := s.flagsFor(dirURL, target).NoLog
 	if create {
-		s.opsLog(r, userName(r), "create a text file:'"+name+"'", dirURL)
+		if !nolog {
+			s.opsLog(r, userName(r), "create a text file:'"+name+"'", dirURL)
+		}
+		s.fireEvent(r, "text", dirURL+"/"+name, target, name)
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
-	s.opsLog(r, userName(r), "updated a text file:'"+name+"'", dirURL)
+	if !nolog {
+		s.opsLog(r, userName(r), "updated a text file:'"+name+"'", dirURL)
+	}
+	s.fireEvent(r, "text", dirURL+"/"+name, target, name)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -807,15 +876,35 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		s.oops(w)
 		return
 	}
-	// store 只负责落盘；路径合法性在调用前判，便于区分 403 与 400
+	// 最小磁盘余量：可用空间不够就不收（低于阈值直接拒绝整个请求）
+	if min := s.cfg.MinFreeSpace; min > 0 {
+		if free, err := diskFreeBytes(dirPath); err == nil && free < uint64(min)<<20 {
+			jsonErr(w, http.StatusInsufficientStorage, "disk space too low")
+			return
+		}
+	}
+	// store 原子落盘：先写同目录隐藏临时文件，成功后再 rename 覆盖目标；
+	// 中途断开/磁盘满不会留下半个文件，也不会破坏已有同名文件。
 	store := func(dst string, src io.Reader) bool {
-		out, err := os.Create(dst)
+		dir := filepath.Dir(dst)
+		tmp := filepath.Join(dir, fmt.Sprintf(".mhfs-upload-%d-%d.tmp", time.Now().UnixNano(), atomic.AddUint64(&uploadSeq, 1)))
+		out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err != nil {
 			return false
 		}
 		_, err = io.Copy(out, src)
-		out.Close()
-		return err == nil
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			os.Remove(tmp)
+			return false
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			os.Remove(tmp)
+			return false
+		}
+		return true
 	}
 	writable := func(dst string) bool {
 		return !s.isDeniedPath(dst) && s.insideFor(r, dst) && s.can(r, dst, PermW)
@@ -828,11 +917,18 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 			return
 		}
 		defer f.Close()
-		dst := filepath.Join(dirPath, filepath.Base(hdr.Filename))
-		if badName(filepath.Base(hdr.Filename)) {
+		base := filepath.Base(hdr.Filename)
+		if badName(base) {
 			s.bad(w)
 			return
 		}
+		if s.uploadBlocked(base) {
+			jsonErr(w, http.StatusForbidden, "file type not allowed")
+			return
+		}
+		// upload.autonumber=true 时同名文件自动编号为 "name (1).ext"，不覆盖
+		base = s.uniqueUploadName(dirPath, base)
+		dst := filepath.Join(dirPath, base)
 		// 覆盖配置文件、目录联接逃逸、目标本身 none 都在这里挡掉
 		if !writable(dst) {
 			s.deny(w)
@@ -842,7 +938,10 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 			s.bad(w)
 			return
 		}
-		s.opsLog(r, userName(r), "uploaded", filepath.Base(dst))
+		if !s.flagsFor(folder+"/"+base, dst).NoLog {
+			s.opsLog(r, userName(r), "uploaded", base)
+		}
+		s.fireEvent(r, "upload", strings.TrimRight(folder, "/")+"/"+base, dst, base)
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
@@ -855,7 +954,7 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 			rel = paths[i]
 		}
 		rel = strings.TrimPrefix(filepath.ToSlash(rel), "/")
-		if hasBadSegment(rel) {
+		if hasBadSegment(rel) || s.uploadBlocked(filepath.Base(rel)) {
 			continue
 		}
 		dst := filepath.Join(dirPath, filepath.FromSlash(rel))
@@ -866,12 +965,58 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request, multi bool) {
 		if err != nil {
 			continue
 		}
+		// 子目录里同名也按配置自动编号
+		dst = filepath.Join(filepath.Dir(dst), s.uniqueUploadName(filepath.Dir(dst), filepath.Base(dst)))
 		os.MkdirAll(filepath.Dir(dst), 0o755)
-		store(dst, in)
+		if store(dst, in) {
+			upURL := strings.TrimRight(folder, "/") + "/" + filepath.ToSlash(rel)
+			s.fireEvent(r, "upload", upURL, dst, filepath.Base(dst))
+		}
 		in.Close()
 	}
 	s.opsLog(r, userName(r), "uploaded", folder)
 	w.WriteHeader(http.StatusCreated)
+}
+
+var uploadSeq uint64
+
+// uploadBlocked 上传过滤：*.lnk 永远拒绝，其余按 upload.filter 通配符匹配
+func (s *Server) uploadBlocked(name string) bool {
+	lower := strings.ToLower(stripADS(strings.TrimSpace(name)))
+	if strings.HasSuffix(lower, ".lnk") {
+		return true
+	}
+	s.cfg.mu.RLock()
+	pats := append([]string(nil), s.cfg.UploadFilter...)
+	s.cfg.mu.RUnlock()
+	for _, p := range pats {
+		if ok, _ := filepath.Match(strings.ToLower(strings.TrimSpace(p)), lower); ok && strings.TrimSpace(p) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// uniqueUploadName 按 upload.autonumber 决定是否给同名文件编号：name (1).ext、name (2).ext ...
+func (s *Server) uniqueUploadName(dir, name string) string {
+	s.cfg.mu.RLock()
+	on := s.cfg.UploadAutoNum
+	s.cfg.mu.RUnlock()
+	if !on {
+		return name
+	}
+	if _, err := os.Lstat(filepath.Join(dir, name)); os.IsNotExist(err) {
+		return name
+	}
+	ext := filepath.Ext(name)
+	base := strings.TrimSuffix(name, ext)
+	for i := 1; i < 10000; i++ {
+		cand := fmt.Sprintf("%s (%d)%s", base, i, ext)
+		if _, err := os.Lstat(filepath.Join(dir, cand)); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return name
 }
 
 // ---------------------------------------------------------------- 下载
@@ -911,18 +1056,55 @@ func (s *Server) servePath(w http.ResponseWriter, r *http.Request, urlPath strin
 
 // servePathIn 按给定根解析并输出；分享链接用全量根，登录用户用自己的根
 func (s *Server) servePathIn(w http.ResponseWriter, r *http.Request, urlPath string, checkPerm bool, roots []string) {
+	s.servePathInCT(w, r, urlPath, checkPerm, roots, "")
+}
+
+// servePathInCT 同 servePathIn，forceCT 非空时用它作为 Content-Type（目录默认文档按 HTML 渲染）
+func (s *Server) servePathInCT(w http.ResponseWriter, r *http.Request, urlPath string, checkPerm bool, roots []string, forceCT string) {
 	urlPath = normalizeURLPath(urlPath)
 	if s.hasHiddenSegment(urlPath) {
 		http.NotFound(w, r)
 		return
 	}
+	if !s.refererOK(r) {
+		http.Error(w, "Forbidden: referer not allowed", http.StatusForbidden)
+		return
+	}
+	// VFS：链接节点直接跳转；纯虚拟目录不能下载；real/file 节点走挂载解析
+	if s.vfs != nil {
+		if vn, exact := s.vfs.exact(urlPath); exact {
+			switch vn.Type {
+			case "link":
+				if checkPerm && !s.can(r, vfsPseudo(vn.Path), PermR) {
+					s.deny(w)
+					return
+				}
+				if checkPerm {
+					s.opsLog(r, userName(r), "open link", urlPath)
+				}
+				http.Redirect(w, r, vn.Target, http.StatusFound)
+				return
+			case "dir":
+				http.NotFound(w, r)
+				return
+			}
+		}
+	}
 	osPath, ok := resolveIn(roots, urlPath)
+	if vp, _, vok := s.resolveVFS(urlPath); vok {
+		osPath, ok = vp, true
+	}
 	if !ok || s.isDeniedPath(osPath) {
 		s.bad(w)
 		return
 	}
 	if checkPerm && !s.can(r, osPath, PermR) {
 		s.deny(w)
+		return
+	}
+	flags := s.flagsFor(urlPath, osPath)
+	if flags.NoDL {
+		jsonErr(w, http.StatusForbidden, "download disabled")
 		return
 	}
 	st, err := os.Stat(osPath)
@@ -936,24 +1118,42 @@ func (s *Server) servePathIn(w http.ResponseWriter, r *http.Request, urlPath str
 		return
 	}
 	defer f.Close()
-	if checkPerm {
+	if checkPerm && !flags.NoLog {
 		s.opsLog(r, userName(r), "download", urlPath)
+	}
+	// max.speed：文件下载/预览按 KB/s 节流
+	s.cfg.mu.RLock()
+	maxSpeed := s.cfg.MaxSpeed
+	s.cfg.mu.RUnlock()
+	if r.Method == http.MethodGet && maxSpeed > 0 {
+		w = newRateWriter(w, maxSpeed)
+	}
+	if r.Method == http.MethodGet {
+		s.stats.hit(osPath) // Hits 统计（下载/预览/直链打开都算一次命中）
 	}
 	// image.preview=false 时图片不再内联打开，改为直接下载
 	disp := "inline"
 	if !s.cfg.ImagePreview && isImageName(st.Name()) {
 		disp = "attachment"
 	}
-	if textTypes[strings.ToLower(path.Ext(st.Name()))] {
+	if forceCT != "" {
+		w.Header().Set("Content-Type", forceCT)
+	} else if textTypes[strings.ToLower(path.Ext(st.Name()))] {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	w.Header().Set("Content-Disposition", disp+"; filename=\""+safeFilename(st.Name())+"\"")
+	// ETag + Last-Modified：浏览器带 If-None-Match / If-Modified-Since 时由 ServeContent 返回 304
+	w.Header().Set("ETag", fmt.Sprintf(`W/"%x-%x"`, st.Size(), st.ModTime().UnixNano()))
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
 func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath string) {
 	if !strings.EqualFold(s.cfg.FolderDownload, "enable") {
 		jsonErr(w, http.StatusForbidden, "folder download disabled")
+		return
+	}
+	if !s.refererOK(r) {
+		http.Error(w, "Forbidden: referer not allowed", http.StatusForbidden)
 		return
 	}
 	urlPath = strings.TrimSuffix(normalizeURLPath(urlPath), ".zip")
@@ -963,6 +1163,10 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 	}
 	if !st.IsDir() {
 		http.NotFound(w, r)
+		return
+	}
+	if s.flagsFor(urlPath, osPath).NoDL {
+		jsonErr(w, http.StatusForbidden, "download disabled")
 		return
 	}
 	w.Header().Set("Content-Type", "application/zip")
@@ -993,6 +1197,10 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 			return nil
 		}
 		rel, _ := filepath.Rel(osPath, p)
+		childURL := strings.TrimRight(urlPath, "/") + "/" + filepath.ToSlash(rel)
+		if s.flagsFor(childURL, p).NoDL {
+			return nil // hfs.flags: nodl
+		}
 		fw, err := zw.Create(filepath.ToSlash(rel))
 		if err != nil {
 			return nil
@@ -1005,7 +1213,9 @@ func (s *Server) apiDownloadDir(w http.ResponseWriter, r *http.Request, urlPath 
 		f.Close()
 		return nil
 	})
-	s.opsLog(r, userName(r), "downloaded", urlPath)
+	if dirFlags := s.flagsFor(urlPath, osPath); !dirFlags.NoLog {
+		s.opsLog(r, userName(r), "downloaded", urlPath)
+	}
 }
 
 // statSem 限制同时进行的目录统计：一次扫描可能几秒，放任并发会把磁盘打满
@@ -1087,6 +1297,10 @@ func (s *Server) apiStat(w http.ResponseWriter, r *http.Request) {
 
 // apiDownloadZip 把勾选的多个文件/目录打成一个 zip
 func (s *Server) apiDownloadZip(w http.ResponseWriter, r *http.Request) {
+	if !s.refererOK(r) {
+		http.Error(w, "Forbidden: referer not allowed", http.StatusForbidden)
+		return
+	}
 	parseFormAny(r, 4<<20)
 	var paths []string
 	if r.MultipartForm != nil {
@@ -1109,6 +1323,10 @@ func (s *Server) apiDownloadZip(w http.ResponseWriter, r *http.Request) {
 		osPath, ok := s.resolveFor(r, u)
 		if !ok || s.hasHiddenSegment(u) || s.isDeniedPath(osPath) || !s.can(r, osPath, PermR) {
 			s.deny(w)
+			return
+		}
+		if s.flagsFor(u, osPath).NoDL {
+			jsonErr(w, http.StatusForbidden, "download disabled")
 			return
 		}
 		st, err := os.Stat(osPath)
@@ -1143,6 +1361,10 @@ func (s *Server) apiDownloadZip(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			rel, _ := filepath.Rel(base, p)
+			childURL := strings.TrimRight(it.url, "/") + "/" + filepath.ToSlash(rel)
+			if s.flagsFor(childURL, p).NoDL {
+				return nil
+			}
 			f, err := os.Open(p)
 			if err != nil {
 				return nil
@@ -1190,7 +1412,7 @@ func (s *Server) apiPassword(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "user", Value: name,
 		Path: "/", Expires: exp, Secure: secure, SameSite: http.SameSiteLaxMode})
 	// 密码不落盘的话重启就丢，能写就写；写失败不影响本次生效
-	if err := s.cfg.Save(s.cfg.confPath()); err != nil {
+	if err := s.persistConfig(); err != nil {
 		s.opsLog(r, name, "password changed (save failed)", err.Error())
 	} else {
 		s.opsLog(r, name, "password changed", "")

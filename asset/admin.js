@@ -10,7 +10,7 @@
         tree: {},        // path -> { nodes: [], loaded: bool }
         expanded: {},    // path -> true
         selected: null,  // node 对象
-        theme: "dark"
+        theme: "light"
     };
 
     function $(id) { return document.getElementById(id); }
@@ -49,11 +49,10 @@
     }
 
     function initTheme() {
-        var t = "dark";
+        var t = "light";
         try {
             var saved = localStorage.getItem("theme");
-            if (saved) t = saved;
-            else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) t = "light";
+            if (saved === "dark" || saved === "light") t = saved;
         } catch (e) { /* 忽略 */ }
         applyTheme(t);
     }
